@@ -38,8 +38,9 @@
 
             const canvas = document.getElementById('homeCanvas');
             const ctx = canvas.getContext('2d');
+            const supportsCanvasFilter = typeof ctx.filter === 'string';
 
-            // 15 strictly non-blue vibrant colors for the 12 grid apps + 3 dock apps (no icons or labels)
+            // 24 strictly non-blue vibrant colors for grid + dock apps (no icons or labels)
             const APP_COLORS = [
                 '#EF4444', // Coral Red
                 '#10B981', // Emerald Green
@@ -55,33 +56,33 @@
                 '#FB7185', // Soft Coral
                 '#A855F7', // Orchid Purple
                 '#EA580C', // Burnt Tangerine
-                '#65A30D'  // Olive Lime
+                '#65A30D', // Olive Lime
+                '#14B8A6', // Teal Mint
+                '#F472B6', // Rose Pink
+                '#34D399', // Seafoam Green
+                '#FBBF24', // Sunburst Yellow
+                '#C084FC', // Lavender Violet
+                '#E11D48', // Ruby Red
+                '#059669', // Deep Emerald
+                '#D97706', // Rich Marigold
+                '#9333EA'  // Royal Violet
             ];
 
-            // Fixed 120 FPS (120Hz) simulation step: 1 / 120 second (~8.3333ms)
-            const TARGET_FPS = 120;
-            const FIXED_DT = 1 / TARGET_FPS;
+            // Sub-stepped delta-time physics cap for stability across 60Hz, 90Hz, 120Hz, and 144Hz+ displays
+            const MAX_SUBSTEP = 1 / 120;
 
-            // Application and spring animation state
+            // Unified spring & interaction state
             const state = {
                 appRects: [],
+                isTablet: false,
                 phoneBounds: { x: 0, y: 0, width: 390, height: 844, scale: 1 },
                 activeAppIndex: null,
                 pressedAppIndex: null,
-                pressValues: new Array(15).fill(0),
-                prevPressValues: new Array(15).fill(0),
-                renderPressValues: new Array(15).fill(0),
+                pressValues: new Array(24).fill(0),
                 animProgress: 0,
                 animVelocity: 0,
-                animProgressX: 0,
-                animVelocityX: 0,
-                prevAnimProgress: 0,
-                prevAnimProgressX: 0,
-                renderProgress: 0,
-                renderProgressX: 0,
                 animTarget: 0,
                 lastTimestamp: null,
-                accumulator: 0,
                 isAnimating: false,
                 rafId: null
             };
@@ -90,7 +91,7 @@
              * Draws a smooth rounded rectangle / squircle path.
              */
             function drawSquirclePath(context, x, y, width, height, radius) {
-                const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+                const r = Math.max(0, Math.min(radius, width * 0.5, height * 0.5));
                 context.beginPath();
                 context.moveTo(x + r, y);
                 context.lineTo(x + width - r, y);
@@ -108,19 +109,109 @@
              * Draws a standard pill / rounded rectangle path.
              */
             function drawRoundRectPath(context, x, y, width, height, radius) {
-                const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+                const r = Math.max(0, Math.min(radius, width * 0.5, height * 0.5));
                 context.beginPath();
-                context.roundRect(x, y, width, height, r);
+                if (typeof context.roundRect === 'function') {
+                    context.roundRect(x, y, width, height, r);
+                } else {
+                    drawSquirclePath(context, x, y, width, height, r);
+                }
                 context.closePath();
             }
 
             /**
-             * Calculates responsive phone frame bounds and exact coordinates for all 15 apps.
+             * Detects whether the current viewport should use the Tablet/PC layout or Phone layout.
+             * Wide viewports (tablets, laptops, desktops) use the Tablet/PC mode; narrow portrait screens use Phone mode.
+             */
+            function detectTabletMode(vw, vh) {
+                return vw >= 680 || (vw > vh && vw >= 560);
+            }
+
+            /**
+             * Calculates responsive device bounds and exact coordinates for all 15 apps
+             * across both Phone mode and Tablet/PC mode.
              */
             function computeLayout() {
                 const vw = window.innerWidth;
                 const vh = window.innerHeight;
+                const isTablet = detectTabletMode(vw, vh);
+                state.isTablet = isTablet;
 
+                if (isTablet) {
+                    // Tablet / PC Mode: iPadOS-inspired 3-column widget deck + 6x2 app grid + 8-icon floating dock
+                    const baseWidth = 1024;
+                    const baseHeight = 768;
+                    const scale = Math.min(vw / baseWidth, vh / baseHeight);
+
+                    const frameW = baseWidth * scale;
+                    const frameH = baseHeight * scale;
+                    const frameX = (vw - frameW) / 2;
+                    const frameY = (vh - frameH) / 2;
+
+                    state.phoneBounds = {
+                        x: frameX,
+                        y: frameY,
+                        width: frameW,
+                        height: frameH,
+                        scale: scale
+                    };
+
+                    const rects = [];
+                    const padX = frameX + 94 * scale;
+                    const contentW = frameW - 188 * scale;
+
+                    // 6x2 App Grid (12 solid-colored apps, no names)
+                    const cols = 6;
+                    const rows = 2;
+                    const iconSize = 68 * scale;
+                    const iconRadius = 17 * scale;
+                    const colGap = (contentW - cols * iconSize) / (cols - 1);
+                    const gridStartY = frameY + 372 * scale;
+                    const rowGap = 38 * scale;
+
+                    let colorIdx = 0;
+                    for (let r = 0; r < rows; r++) {
+                        for (let c = 0; c < cols; c++) {
+                            rects.push({
+                                index: colorIdx,
+                                x: padX + c * (iconSize + colGap),
+                                y: gridStartY + r * (iconSize + rowGap),
+                                width: iconSize,
+                                height: iconSize,
+                                radius: iconRadius,
+                                color: APP_COLORS[colorIdx % APP_COLORS.length]
+                            });
+                            colorIdx++;
+                        }
+                    }
+
+                    // Bottom Floating Dock (8 centered solid-colored apps, no names)
+                    const dockCols = 8;
+                    const dockIconSize = 56 * scale;
+                    const dockIconRadius = 14 * scale;
+                    const dockGap = 16 * scale;
+                    const dockY = frameY + 670 * scale;
+                    const dockTotalW = dockCols * dockIconSize + (dockCols - 1) * dockGap;
+                    const dockStartX = frameX + (frameW - dockTotalW) / 2;
+
+                    for (let d = 0; d < dockCols; d++) {
+                        rects.push({
+                            index: colorIdx,
+                            x: dockStartX + d * (dockIconSize + dockGap),
+                            y: dockY,
+                            width: dockIconSize,
+                            height: dockIconSize,
+                            radius: dockIconRadius,
+                            color: APP_COLORS[colorIdx % APP_COLORS.length]
+                        });
+                        colorIdx++;
+                    }
+
+                    state.appRects = rects;
+                    return;
+                }
+
+                // Phone Mode: iOS-inspired 4x5 icon grid (20 apps) + 3 page dots + 4-app floating dock
                 const baseWidth = 390;
                 const baseHeight = 844;
                 const scale = Math.min(vw / baseWidth, vh / baseHeight);
@@ -139,17 +230,17 @@
                 };
 
                 const rects = [];
-                const padX = phoneX + 24 * scale;
-                const contentW = phoneW - 48 * scale;
+                const padX = phoneX + 28 * scale;
+                const contentW = phoneW - 56 * scale;
 
-                // 4x3 App Grid (12 apps)
+                // 4x5 App Grid (20 solid-colored apps, no icons or names)
                 const cols = 4;
-                const rows = 3;
+                const rows = 5;
                 const iconSize = 62 * scale;
-                const iconRadius = 18 * scale;
+                const iconRadius = 15 * scale;
                 const colGap = (contentW - cols * iconSize) / (cols - 1);
-                const gridStartY = phoneY + 332 * scale;
-                const rowGap = 28 * scale;
+                const gridStartY = phoneY + 66 * scale;
+                const rowGap = 42 * scale;
 
                 let colorIdx = 0;
                 for (let r = 0; r < rows; r++) {
@@ -167,10 +258,10 @@
                     }
                 }
 
-                // Bottom Dock (3 centered apps)
-                const dockCols = 3;
-                const dockY = phoneY + 694 * scale;
-                const dockGap = 38 * scale;
+                // Bottom Floating Dock (4 solid-colored apps, no icons or names)
+                const dockCols = 4;
+                const dockY = phoneY + 742 * scale;
+                const dockGap = colGap;
                 const dockTotalW = dockCols * iconSize + (dockCols - 1) * dockGap;
                 const dockStartX = phoneX + (phoneW - dockTotalW) / 2;
 
@@ -195,9 +286,9 @@
              */
             function drawStatusBar(pb) {
                 const s = pb.scale;
-                const topY = pb.y + 18 * s;
-                const leftX = pb.x + 26 * s;
-                const rightX = pb.x + pb.width - 26 * s;
+                const topY = pb.y + (state.isTablet ? 22 * s : 18 * s);
+                const leftX = pb.x + (state.isTablet ? 32 * s : 26 * s);
+                const rightX = pb.x + pb.width - (state.isTablet ? 32 * s : 26 * s);
 
                 ctx.save();
                 ctx.fillStyle = '#FFFFFF';
@@ -205,6 +296,12 @@
                 ctx.textBaseline = 'middle';
                 ctx.textAlign = 'left';
                 ctx.fillText('8:49', leftX, topY);
+
+                if (state.isTablet) {
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+                    ctx.font = `500 ${12 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                    ctx.fillText('Thu, 12 Nov', leftX + 46 * s, topY);
+                }
 
                 // Battery pill (100%)
                 const battW = 34 * s;
@@ -246,235 +343,359 @@
             }
 
             /**
-             * Draws the home screen widgets, search bar, and bottom navigation bar.
+             * Draws the home screen widgets, search bar, and bottom navigation bar (adapts to Phone vs Tablet/PC).
              */
             function drawWidgetsAndChrome(pb) {
                 const s = pb.scale;
-                const padX = pb.x + 20 * s;
-                const cardW = pb.width - 40 * s;
+
+                if (state.isTablet) {
+                    const padX = pb.x + 94 * s;
+                    const contentW = pb.width - 188 * s;
+                    const topRowY = pb.y + 42 * s;
+                    const deckH = 266 * s;
+                    const colGap = 26 * s;
+                    const colW = (contentW - colGap * 2) / 3;
+
+                    ctx.save();
+
+                    // === COLUMN 1: Top-left Clock + Map small squares, Bottom-left Weather wide card ===
+                    const smallGap = 22 * s;
+                    const smallSize = (colW - smallGap) / 2;
+
+                    // 1A. Analog Clock Square Widget (Light Ice Tint)
+                    drawRoundRectPath(ctx, padX, topRowY, smallSize, smallSize, 22 * s);
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+                    ctx.fill();
+
+                    const dialX = padX + smallSize * 0.5;
+                    const dialY = topRowY + smallSize * 0.5;
+                    const dialR = smallSize * 0.42;
+                    ctx.beginPath();
+                    ctx.arc(dialX, dialY, dialR, 0, Math.PI * 2);
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.fill();
+
+                    // Clock numbers 12, 3, 6, 9
+                    ctx.fillStyle = '#18181B';
+                    ctx.font = `600 ${10 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('12', dialX, dialY - dialR * 0.72);
+                    ctx.fillText('3', dialX + dialR * 0.74, dialY);
+                    ctx.fillText('6', dialX, dialY + dialR * 0.74);
+                    ctx.fillText('9', dialX - dialR * 0.74, dialY);
+
+                    // Clock hands (10:09)
+                    ctx.strokeStyle = '#18181B';
+                    ctx.lineWidth = 2.2 * s;
+                    ctx.lineCap = 'round';
+                    ctx.beginPath();
+                    ctx.moveTo(dialX, dialY);
+                    ctx.lineTo(dialX - dialR * 0.46, dialY - dialR * 0.25);
+                    ctx.moveTo(dialX, dialY);
+                    ctx.lineTo(dialX + dialR * 0.62, dialY - dialR * 0.34);
+                    ctx.stroke();
+
+                    ctx.strokeStyle = '#F59E0B';
+                    ctx.lineWidth = 1.2 * s;
+                    ctx.beginPath();
+                    ctx.moveTo(dialX, dialY);
+                    ctx.lineTo(dialX - dialR * 0.55, dialY + dialR * 0.45);
+                    ctx.stroke();
+
+                    // 1B. North America Map Square Widget
+                    const mapX = padX + smallSize + smallGap;
+                    drawRoundRectPath(ctx, mapX, topRowY, smallSize, smallSize, 22 * s);
+                    ctx.fillStyle = '#38BDF8';
+                    ctx.fill();
+
+                    // Stylized green landmass silhouette
+                    ctx.save();
+                    drawRoundRectPath(ctx, mapX, topRowY, smallSize, smallSize, 22 * s);
+                    ctx.clip();
+                    ctx.fillStyle = '#86EFAC';
+                    ctx.beginPath();
+                    ctx.moveTo(mapX + smallSize * 0.14, topRowY + smallSize * 0.18);
+                    ctx.lineTo(mapX + smallSize * 0.86, topRowY + smallSize * 0.14);
+                    ctx.lineTo(mapX + smallSize * 0.78, topRowY + smallSize * 0.58);
+                    ctx.lineTo(mapX + smallSize * 0.56, topRowY + smallSize * 0.88);
+                    ctx.lineTo(mapX + smallSize * 0.34, topRowY + smallSize * 0.74);
+                    ctx.lineTo(mapX + smallSize * 0.22, topRowY + smallSize * 0.44);
+                    ctx.closePath();
+                    ctx.fill();
+
+                    ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+                    ctx.font = `700 ${7.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'top';
+                    ctx.fillText('NORTH', mapX + smallSize * 0.5, topRowY + 9 * s);
+                    ctx.fillText('AMERICA', mapX + smallSize * 0.5, topRowY + 18 * s);
+                    ctx.restore();
+
+                    // 1C. Cupertino Weather Wide Card (Bottom of Column 1)
+                    const weatherY = topRowY + smallSize + smallGap;
+                    const weatherH = deckH - smallSize - smallGap;
+                    drawRoundRectPath(ctx, padX, weatherY, colW, weatherH, 22 * s);
+                    const weatherGrad = ctx.createLinearGradient(padX, weatherY, padX, weatherY + weatherH);
+                    weatherGrad.addColorStop(0, 'rgba(14, 116, 144, 0.68)');
+                    weatherGrad.addColorStop(1, 'rgba(30, 58, 138, 0.75)');
+                    ctx.fillStyle = weatherGrad;
+                    ctx.fill();
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+                    ctx.lineWidth = 1 * s;
+                    ctx.stroke();
+
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.font = `600 ${12 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'alphabetic';
+                    ctx.fillText('Cupertino', padX + 14 * s, weatherY + 22 * s);
+
+                    ctx.font = `300 ${32 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                    ctx.fillText('61°', padX + 14 * s, weatherY + 54 * s);
+
+                    // Sun icon + Sunny H:71 L:41 on top right
+                    ctx.beginPath();
+                    ctx.arc(padX + colW - 22 * s, weatherY + 20 * s, 6 * s, 0, Math.PI * 2);
+                    ctx.fillStyle = '#FACC15';
+                    ctx.fill();
+
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.font = `500 ${10 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                    ctx.textAlign = 'right';
+                    ctx.fillText('Sunny', padX + colW - 14 * s, weatherY + 40 * s);
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+                    ctx.fillText('H:71° L:41°', padX + colW - 14 * s, weatherY + 53 * s);
+
+                    // 6-hour forecast row
+                    const hours = ['10AM', '11AM', '12PM', '1PM', '2PM', '3PM'];
+                    const temps = ['65°', '68°', '70°', '71°', '70°', '68°'];
+                    ctx.textAlign = 'center';
+                    for (let h = 0; h < 6; h++) {
+                        const hx = padX + 22 * s + h * ((colW - 44 * s) / 5);
+                        ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+                        ctx.font = `600 ${8.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                        ctx.fillText(hours[h], hx, weatherY + 76 * s);
+
+                        ctx.beginPath();
+                        ctx.arc(hx, weatherY + 90 * s, 4.5 * s, 0, Math.PI * 2);
+                        ctx.fillStyle = '#FACC15';
+                        ctx.fill();
+
+                        ctx.fillStyle = '#FFFFFF';
+                        ctx.font = `600 ${10 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                        ctx.fillText(temps[h], hx, weatherY + 109 * s);
+                    }
+
+                    // === COLUMN 2: Center Large Square Botanical Photo Widget ===
+                    const col2X = padX + colW + colGap;
+                    drawRoundRectPath(ctx, col2X, topRowY, colW, deckH, 24 * s);
+                    const photoGrad = ctx.createLinearGradient(col2X, topRowY, col2X, topRowY + deckH);
+                    photoGrad.addColorStop(0, '#64748B');
+                    photoGrad.addColorStop(0.28, '#65A30D');
+                    photoGrad.addColorStop(1, '#3F6212');
+                    ctx.fillStyle = photoGrad;
+                    ctx.fill();
+
+                    // Stylized golden California poppies & green stems inside photo widget
+                    ctx.save();
+                    drawRoundRectPath(ctx, col2X, topRowY, colW, deckH, 24 * s);
+                    ctx.clip();
+
+                    // Soft horizon band
+                    ctx.fillStyle = 'rgba(226, 232, 240, 0.45)';
+                    ctx.fillRect(col2X, topRowY, colW, deckH * 0.22);
+
+                    // Green foliage blades
+                    ctx.fillStyle = '#84CC16';
+                    for (let b = 0; b < 18; b++) {
+                        const bx = col2X + (b / 17) * colW;
+                        const bh = (65 + (b % 4) * 28) * s;
+                        ctx.beginPath();
+                        ctx.ellipse(bx, topRowY + deckH - bh * 0.45, 7 * s, bh * 0.55, ((b % 3) - 1) * 0.22, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+
+                    // Golden poppy blossoms
+                    const blossoms = [
+                        { rx: 0.26, ry: 0.56, r: 17 },
+                        { rx: 0.46, ry: 0.44, r: 20 },
+                        { rx: 0.72, ry: 0.54, r: 18 },
+                        { rx: 0.62, ry: 0.76, r: 21 },
+                        { rx: 0.34, ry: 0.78, r: 15 }
+                    ];
+                    for (let fl = 0; fl < blossoms.length; fl++) {
+                        const bl = blossoms[fl];
+                        const fx = col2X + colW * bl.rx;
+                        const fy = topRowY + deckH * bl.ry;
+                        const fr = bl.r * s;
+                        ctx.beginPath();
+                        ctx.arc(fx, fy, fr, 0, Math.PI * 2);
+                        ctx.fillStyle = '#FACC15';
+                        ctx.fill();
+                        ctx.beginPath();
+                        ctx.arc(fx, fy + fr * 0.15, fr * 0.45, 0, Math.PI * 2);
+                        ctx.fillStyle = '#EA580C';
+                        ctx.fill();
+                    }
+                    ctx.restore();
+
+                    // === COLUMN 3: Right Large Square Calendar Agenda Widget ===
+                    const col3X = padX + (colW + colGap) * 2;
+                    drawRoundRectPath(ctx, col3X, topRowY, colW, deckH, 24 * s);
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.fill();
+
+                    const halfW = colW * 0.5;
+                    // Left half: TUESDAY 1
+                    ctx.fillStyle = '#EF4444';
+                    ctx.font = `700 ${9 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'alphabetic';
+                    ctx.fillText('TUESDAY', col3X + 14 * s, topRowY + 22 * s);
+
+                    ctx.fillStyle = '#18181B';
+                    ctx.font = `300 ${24 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                    ctx.fillText('1', col3X + 14 * s, topRowY + 46 * s);
+
+                    const leftEvents = [
+                        { y: 84, h: 30, bg: '#E0F2FE', bar: '#0284C7', title: 'Math', time: '10AM' },
+                        { y: 124, h: 30, bg: '#FEF9C3', bar: '#CA8A04', title: 'Social Studies', time: '11:15AM' },
+                        { y: 158, h: 22, bg: '#DCFCE7', bar: '#16A34A', title: 'Lunch', time: '' },
+                        { y: 186, h: 34, bg: '#F3E8FF', bar: '#9333EA', title: 'Science', time: '1:05PM' }
+                    ];
+                    for (let ev = 0; ev < leftEvents.length; ev++) {
+                        const item = leftEvents[ev];
+                        const ex = col3X + 22 * s;
+                        const ey = topRowY + item.y * s;
+                        const ew = halfW - 28 * s;
+                        const eh = item.h * s;
+                        drawRoundRectPath(ctx, ex, ey, ew, eh, 5 * s);
+                        ctx.fillStyle = item.bg;
+                        ctx.fill();
+
+                        ctx.fillStyle = item.bar;
+                        ctx.fillRect(ex + 2 * s, ey + 3 * s, 2.5 * s, eh - 6 * s);
+
+                        ctx.fillStyle = '#1E293B';
+                        ctx.font = `600 ${8.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                        ctx.fillText(item.title, ex + 7 * s, ey + 11 * s);
+                        if (item.time) {
+                            ctx.fillStyle = '#475569';
+                            ctx.font = `400 ${7.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                            ctx.fillText(item.time, ex + 7 * s, ey + 21 * s);
+                        }
+                    }
+
+                    // Right half: TOMORROW
+                    const rightHalfX = col3X + halfW + 4 * s;
+                    ctx.fillStyle = '#64748B';
+                    ctx.font = `700 ${9 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                    ctx.fillText('TOMORROW', rightHalfX + 4 * s, topRowY + 22 * s);
+
+                    const rightEvents = [
+                        { y: 40, h: 48, bg: '#FCE7F3', bar: '#DB2777', title: 'Volleyball', time: '9AM' },
+                        { y: 94, h: 52, bg: '#FFEDD5', bar: '#EA580C', title: 'Staff Meeting', time: '10AM' },
+                        { y: 174, h: 42, bg: '#E0F2FE', bar: '#0284C7', title: 'Lunch', time: '12PM' }
+                    ];
+                    for (let ev = 0; ev < rightEvents.length; ev++) {
+                        const item = rightEvents[ev];
+                        const ex = rightHalfX + 12 * s;
+                        const ey = topRowY + item.y * s;
+                        const ew = halfW - 24 * s;
+                        const eh = item.h * s;
+                        drawRoundRectPath(ctx, ex, ey, ew, eh, 5 * s);
+                        ctx.fillStyle = item.bg;
+                        ctx.fill();
+
+                        ctx.fillStyle = item.bar;
+                        ctx.fillRect(ex + 2 * s, ey + 3 * s, 2.5 * s, eh - 6 * s);
+
+                        ctx.fillStyle = '#1E293B';
+                        ctx.font = `600 ${8.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                        ctx.fillText(item.title, ex + 7 * s, ey + 12 * s);
+                        ctx.fillStyle = '#475569';
+                        ctx.font = `400 ${7.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                        ctx.fillText(item.time, ex + 7 * s, ey + 22 * s);
+                    }
+
+                    // === Page Indicator Dots above Dock ===
+                    const dotsY = pb.y + 628 * s;
+                    const centerX = pb.x + pb.width * 0.5;
+                    ctx.beginPath();
+                    ctx.arc(centerX - 6 * s, dotsY, 3.2 * s, 0, Math.PI * 2);
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(centerX + 6 * s, dotsY, 3.2 * s, 0, Math.PI * 2);
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+                    ctx.fill();
+
+                    // === Translucent Floating Tablet Dock Container behind the 8 dock apps ===
+                    const dockPillW = 592 * s;
+                    const dockPillH = 82 * s;
+                    const dockPillX = pb.x + (pb.width - dockPillW) / 2;
+                    const dockPillY = pb.y + 657 * s;
+                    drawRoundRectPath(ctx, dockPillX, dockPillY, dockPillW, dockPillH, 24 * s);
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.20)';
+                    ctx.fill();
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.26)';
+                    ctx.lineWidth = 1 * s;
+                    ctx.stroke();
+
+                    ctx.restore();
+                    return;
+                }
+
+                // Phone Mode Chrome: 3-dot page indicator + rounded translucent dock container
+                const centerX = pb.x + pb.width * 0.5;
+                const dotsY = pb.y + 698 * s;
 
                 ctx.save();
 
-                // 1. "Good evening" Briefing Card
-                const briefY = pb.y + 52 * s;
-                const briefH = 148 * s;
-                drawRoundRectPath(ctx, padX, briefY, cardW, briefH, 26 * s);
-                ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-                ctx.fill();
-                ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-                ctx.lineWidth = 1 * s;
-                ctx.stroke();
-
-                // Briefing gradient badge
-                const badgeX = padX + 32 * s;
-                const badgeY = briefY + 30 * s;
-                const badgeR = 15 * s;
-                const badgeGrad = ctx.createLinearGradient(badgeX - badgeR, badgeY - badgeR, badgeX + badgeR, badgeY + badgeR);
-                badgeGrad.addColorStop(0, '#FBBF24');
-                badgeGrad.addColorStop(0.5, '#34D399');
-                badgeGrad.addColorStop(1, '#10B981');
-                ctx.beginPath();
-                ctx.arc(badgeX, badgeY, badgeR, 0, Math.PI * 2);
-                ctx.fillStyle = badgeGrad;
-                ctx.fill();
-
-                ctx.fillStyle = '#FFFFFF';
-                ctx.beginPath();
-                ctx.arc(badgeX, badgeY + 2 * s, 7 * s, Math.PI, 0);
-                ctx.fill();
-
-                // Briefing text
-                ctx.fillStyle = '#FFFFFF';
-                ctx.font = `700 ${20 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                ctx.textAlign = 'left';
-                ctx.textBaseline = 'alphabetic';
-                ctx.fillText('Good evening', padX + 18 * s, briefY + 72 * s);
-
-                ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
-                ctx.font = `400 ${12.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                ctx.fillText('Get a personalized briefing that changes', padX + 18 * s, briefY + 92 * s);
-                ctx.fillText('throughout the day.', padX + 18 * s, briefY + 108 * s);
-
-                // "Start Now brief" pill button
-                const btnX = padX + 18 * s;
-                const btnY = briefY + 116 * s;
-                const btnW = 122 * s;
-                const btnH = 24 * s;
-                drawRoundRectPath(ctx, btnX, btnY, btnW, btnH, 12 * s);
-                ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
-                ctx.fill();
-
-                ctx.fillStyle = '#FFFFFF';
-                ctx.font = `500 ${11.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                ctx.textAlign = 'center';
-                ctx.textBaseline = 'middle';
-                ctx.fillText('Start Now brief', btnX + btnW / 2, btnY + btnH / 2);
-
-                // 2. Weather & Clock Pill Row
-                const pillY = pb.y + 216 * s;
-                const pillH = 74 * s;
-                const pillGap = 12 * s;
-                const pillW = (cardW - pillGap) / 2;
-
-                // Weather pill (left)
-                drawRoundRectPath(ctx, padX, pillY, pillW, pillH, pillH / 2);
-                ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
-                ctx.fill();
-
-                ctx.fillStyle = '#FFFFFF';
-                ctx.beginPath();
-                ctx.arc(padX + 28 * s, pillY + 41 * s, 10 * s, 0, Math.PI * 2);
-                ctx.arc(padX + 38 * s, pillY + 37 * s, 12 * s, 0, Math.PI * 2);
-                ctx.arc(padX + 49 * s, pillY + 42 * s, 9 * s, 0, Math.PI * 2);
-                ctx.fill();
-
-                ctx.fillStyle = '#FFFFFF';
-                ctx.font = `700 ${19 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                ctx.textAlign = 'left';
-                ctx.textBaseline = 'alphabetic';
-                ctx.fillText('54°', padX + 68 * s, pillY + 36 * s);
-
-                ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-                ctx.font = `400 ${11.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                ctx.fillText('Washington', padX + 68 * s, pillY + 53 * s);
-
-                // Clock pill (right)
-                const clockPillX = padX + pillW + pillGap;
-                drawRoundRectPath(ctx, clockPillX, pillY, pillW, pillH, pillH / 2);
-                ctx.fillStyle = '#18181B';
-                ctx.fill();
-
-                const dialX = clockPillX + 36 * s;
-                const dialY = pillY + pillH / 2;
-                const dialR = 23 * s;
-                ctx.beginPath();
-                ctx.arc(dialX, dialY, dialR, 0, Math.PI * 2);
-                ctx.fillStyle = '#27272A';
-                ctx.fill();
-                ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-                ctx.lineWidth = 1.5 * s;
-                ctx.stroke();
-
-                // Analog hands
-                ctx.strokeStyle = '#FFFFFF';
-                ctx.lineWidth = 2 * s;
-                ctx.lineCap = 'round';
-                ctx.beginPath();
-                ctx.moveTo(dialX, dialY);
-                ctx.lineTo(dialX - 9 * s, dialY - 6 * s);
-                ctx.moveTo(dialX, dialY);
-                ctx.lineTo(dialX + 11 * s, dialY - 4 * s);
-                ctx.stroke();
-
-                ctx.strokeStyle = '#EF4444';
-                ctx.lineWidth = 1.2 * s;
-                ctx.beginPath();
-                ctx.moveTo(dialX, dialY);
-                ctx.lineTo(dialX - 8 * s, dialY + 10 * s);
-                ctx.stroke();
-
-                ctx.fillStyle = '#FFFFFF';
-                ctx.font = `600 ${13.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                ctx.textAlign = 'left';
-                ctx.textBaseline = 'alphabetic';
-                ctx.fillText('Thu,', clockPillX + 68 * s, pillY + 34 * s);
-                ctx.fillText('12 Nov', clockPillX + 68 * s, pillY + 52 * s);
-
-                // 3. Search Bar Pill
-                const searchY = pb.y + 622 * s;
-                const searchH = 46 * s;
-                drawRoundRectPath(ctx, padX, searchY, cardW, searchH, searchH / 2);
-                ctx.fillStyle = 'rgba(15, 23, 42, 0.32)';
-                ctx.fill();
-
-                // Multi-color 'G' emblem
-                const gX = padX + 24 * s;
-                const gY = searchY + searchH / 2;
-                const gR = 9 * s;
-                ctx.lineWidth = 3 * s;
-                ctx.beginPath();
-                ctx.arc(gX, gY, gR, -0.2, Math.PI * 0.45);
-                ctx.strokeStyle = '#3B82F6';
-                ctx.stroke();
-                ctx.beginPath();
-                ctx.arc(gX, gY, gR, Math.PI * 0.45, Math.PI * 0.95);
-                ctx.strokeStyle = '#22C55E';
-                ctx.stroke();
-                ctx.beginPath();
-                ctx.arc(gX, gY, gR, Math.PI * 0.95, Math.PI * 1.35);
-                ctx.strokeStyle = '#FACC15';
-                ctx.stroke();
-                ctx.beginPath();
-                ctx.arc(gX, gY, gR, Math.PI * 1.35, Math.PI * 1.85);
-                ctx.strokeStyle = '#EF4444';
-                ctx.stroke();
-
-                // Mic & Lens icons on right of search bar
-                const lensX = padX + cardW - 24 * s;
-                const micX = lensX - 30 * s;
-                ctx.strokeStyle = '#FFFFFF';
-                ctx.lineWidth = 1.8 * s;
-                drawRoundRectPath(ctx, micX - 3.5 * s, gY - 8 * s, 7 * s, 11 * s, 3.5 * s);
-                ctx.stroke();
-                ctx.beginPath();
-                ctx.arc(micX, gY + 1 * s, 6.5 * s, 0, Math.PI);
-                ctx.moveTo(micX, gY + 7.5 * s);
-                ctx.lineTo(micX, gY + 10.5 * s);
-                ctx.stroke();
-
-                drawRoundRectPath(ctx, lensX - 7 * s, gY - 7 * s, 14 * s, 14 * s, 4 * s);
-                ctx.stroke();
-                ctx.beginPath();
-                ctx.arc(lensX, gY, 2.5 * s, 0, Math.PI * 2);
-                ctx.fillStyle = '#FFFFFF';
-                ctx.fill();
-
-                // 4. Bottom 3-Button Navigation Bar
-                const navY = pb.y + 796 * s;
-                const centerX = pb.x + pb.width / 2;
-                ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-                ctx.lineWidth = 1.8 * s;
-
-                // Recents (left)
-                const recentsX = centerX - 96 * s;
-                for (let line = -1; line <= 1; line++) {
+                // 3 Page Indicator Dots (middle dot active)
+                const dotOffsets = [-11 * s, 0, 11 * s];
+                for (let d = 0; d < 3; d++) {
                     ctx.beginPath();
-                    ctx.moveTo(recentsX + line * 4.5 * s, navY - 7 * s);
-                    ctx.lineTo(recentsX + line * 4.5 * s, navY + 7 * s);
-                    ctx.stroke();
+                    ctx.arc(centerX + dotOffsets[d], dotsY, 3.2 * s, 0, Math.PI * 2);
+                    ctx.fillStyle = d === 1 ? '#FFFFFF' : 'rgba(255, 255, 255, 0.42)';
+                    ctx.fill();
                 }
 
-                // Home (center)
-                drawRoundRectPath(ctx, centerX - 7.5 * s, navY - 7.5 * s, 15 * s, 15 * s, 4 * s);
-                ctx.stroke();
-
-                // Back (right)
-                const backX = centerX + 96 * s;
-                ctx.beginPath();
-                ctx.moveTo(backX + 4 * s, navY - 7 * s);
-                ctx.lineTo(backX - 4 * s, navY);
-                ctx.lineTo(backX + 4 * s, navY + 7 * s);
+                // Translucent Floating Dock Pill behind the 4 dock apps
+                const dockPillX = pb.x + 14 * s;
+                const dockPillW = pb.width - 28 * s;
+                const dockPillY = pb.y + 728 * s;
+                const dockPillH = 90 * s;
+                drawRoundRectPath(ctx, dockPillX, dockPillY, dockPillW, dockPillH, 30 * s);
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+                ctx.fill();
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+                ctx.lineWidth = 1 * s;
                 ctx.stroke();
 
                 ctx.restore();
             }
 
             /**
-             * Draws all 15 solid-colored squircle app icons (12 grid + 3 dock) without removing any apps.
+             * Draws all solid-colored, iconless, nameless squircle app icons.
              */
             function drawAppIcons() {
-                const p = Math.max(0, Math.min(1, state.renderProgress));
+                const p = Math.max(0, Math.min(1, state.animProgress));
                 const activeApp = state.activeAppIndex !== null ? state.appRects[state.activeAppIndex] : null;
-                const s = state.phoneBounds.scale;
 
                 ctx.save();
                 for (let i = 0; i < state.appRects.length; i++) {
-                    const app = state.appRects[i];
-                    const isDockApp = i >= 12;
-                    const pressAmt = state.renderPressValues[i] || 0;
-                    const pressScale = 1.0 - pressAmt * 0.1;
+                    // Hide the static icon only while it is actively expanding/collapsing
+                    if (state.activeAppIndex === i && p > 0.0005) {
+                        continue;
+                    }
 
-                    // iOS 26 grid & dock depth/parallax motion during transition while keeping all 15 icons visible
+                    const app = state.appRects[i];
+                    const pressAmt = state.pressValues[i] || 0;
+                    const pressScale = 1.0 - pressAmt * 0.11;
+
+                    // Subtle radial dispersion wave pushing neighboring icons slightly outward during launch
                     let offsetX = 0;
                     let offsetY = 0;
                     let neighborScale = 1.0;
@@ -482,14 +703,11 @@
                         const dx = (app.x + app.width / 2) - (activeApp.x + activeApp.width / 2);
                         const dy = (app.y + app.height / 2) - (activeApp.y + activeApp.height / 2);
                         const dist = Math.hypot(dx, dy) || 1;
-                        const falloff = Math.max(0, 1 - dist / (340 * s));
-                        const wave = Math.sin(p * Math.PI);
-                        const push = wave * (isDockApp ? 16 : 9) * s * falloff;
-                        const dockLift = isDockApp ? (wave * 10 - p * 4) * s : 0;
-
+                        const falloff = Math.max(0, 1 - dist / (320 * state.phoneBounds.scale));
+                        const push = Math.sin(p * Math.PI * 0.85) * 14 * state.phoneBounds.scale * falloff;
                         offsetX = (dx / dist) * push;
-                        offsetY = (dy / dist) * push + dockLift;
-                        neighborScale = 1 - p * (isDockApp ? 0.055 : 0.04) * falloff;
+                        offsetY = (dy / dist) * push;
+                        neighborScale = 1 - p * 0.05 * falloff;
                     }
 
                     const finalScale = pressScale * neighborScale;
@@ -500,18 +718,18 @@
                     const x = cx - w / 2;
                     const y = cy - h / 2;
 
-                    // Fade the underlying icon smoothly as the full-screen window covers it
-                    const alpha = state.activeAppIndex === i ? Math.max(0, 1 - p * 1.45) : 1;
-
                     ctx.save();
-                    ctx.globalAlpha = alpha;
+                    ctx.shadowColor = 'rgba(0, 0, 0, 0.24)';
+                    ctx.shadowBlur = (10 - pressAmt * 4) * state.phoneBounds.scale;
+                    ctx.shadowOffsetY = (4 - pressAmt * 2) * state.phoneBounds.scale;
+
                     drawSquirclePath(ctx, x, y, w, h, app.radius * finalScale);
                     ctx.fillStyle = app.color;
                     ctx.fill();
 
-                    // Subtle Liquid Glass specular rim highlight on icons
-                    ctx.strokeStyle = `rgba(255, 255, 255, ${isDockApp ? 0.34 : 0.22})`;
-                    ctx.lineWidth = Math.max(0.8, 1.1 * s);
+                    // Subtle top-edge highlight for tactile depth
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+                    ctx.lineWidth = 1;
                     ctx.stroke();
                     ctx.restore();
                 }
@@ -519,24 +737,63 @@
             }
 
             /**
-             * Draws the home screen layer with iOS 26 depth zoom-out, subtle vertical parallax, and soft fade.
+             * Draws an organic iOS liquid-morph shape that interpolates smoothly from a squircle
+             * into a vertically oriented rounded capsule/pill mid-flight and settles into the full screen.
+             */
+            function drawLiquidMorphPath(context, x, y, width, height, radius, morphAmount) {
+                const r = Math.max(0, Math.min(radius, width * 0.5, height * 0.5));
+                const bulgeX = width * 0.032 * morphAmount;
+                const bulgeY = height * 0.016 * morphAmount;
+
+                context.beginPath();
+                // Top edge
+                context.moveTo(x + r, y);
+                context.quadraticCurveTo(x + width * 0.5, y - bulgeY, x + width - r, y);
+                // Top-right corner
+                context.quadraticCurveTo(x + width, y, x + width, y + r);
+                // Right edge (organic outward curvature during flight)
+                context.quadraticCurveTo(x + width + bulgeX, y + height * 0.5, x + width, y + height - r);
+                // Bottom-right corner
+                context.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+                // Bottom edge
+                context.quadraticCurveTo(x + width * 0.5, y + height + bulgeY, x + r, y + height);
+                // Bottom-left corner
+                context.quadraticCurveTo(x, y + height, x, y + height - r);
+                // Left edge (organic outward curvature during flight)
+                context.quadraticCurveTo(x - bulgeX, y + height * 0.5, x, y + r);
+                // Top-left corner
+                context.quadraticCurveTo(x, y, x + r, y);
+                context.closePath();
+            }
+
+            /**
+             * Draws the home screen layer with strong immediate Gaussian blur, subtle depth scaling,
+             * and cinematic dimming matching the reference video.
              */
             function drawHomeScreen() {
                 const pb = state.phoneBounds;
-                const p = Math.max(0, Math.min(1, state.renderProgress));
+                const p = Math.max(0, Math.min(1, state.animProgress));
+
+                // Fast-attack curve so the Gaussian blur engages immediately when an icon is tapped
+                // and clears smoothly as the window contracts back into the icon
+                const blurCurve = 1 - Math.pow(1 - p, 2.6);
 
                 ctx.save();
 
-                // iOS 26 home screen recedes with depth scale and gentle parallax as an app opens
-                if (p > 0.0001) {
-                    const bgScale = 1 - p * 0.075;
-                    const parallaxY = -p * 10 * pb.scale;
-                    const cx = pb.x + pb.width / 2;
-                    const cy = pb.y + pb.height / 2;
+                if (p > 0.0005) {
+                    const bgScale = 1 - p * 0.055;
+                    const parallaxY = -p * 6 * pb.scale;
+                    const cx = pb.x + pb.width * 0.5;
+                    const cy = pb.y + pb.height * 0.5;
+
                     ctx.translate(cx, cy + parallaxY);
                     ctx.scale(bgScale, bgScale);
                     ctx.translate(-cx, -cy);
-                    ctx.globalAlpha = 1 - p * 0.24;
+
+                    if (supportsCanvasFilter) {
+                        const blurPx = (blurCurve * 26 * pb.scale).toFixed(2);
+                        ctx.filter = `blur(${blurPx}px)`;
+                    }
                 }
 
                 drawStatusBar(pb);
@@ -545,22 +802,21 @@
 
                 ctx.restore();
 
-                // Soft frosted backdrop veil behind the shrinking/expanding window (seen in closing frames)
-                if (p > 0.0001) {
+                // Cinematic dark backdrop veil synchronized with the Gaussian blur
+                if (p > 0.0005) {
                     ctx.save();
-                    ctx.fillStyle = `rgba(12, 16, 24, ${p * 0.42})`;
+                    ctx.fillStyle = `rgba(6, 10, 22, ${blurCurve * 0.62})`;
                     ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
                     ctx.restore();
                 }
             }
 
             /**
-             * Draws the expanding/collapsing active app matching the captured iOS 26 open & close motion:
-             * smooth scale/morph out from the icon into a rounded full-screen sheet, and smooth scale-down
-             * back into a rounded squircle tile on close with Liquid Glass edge highlight.
+             * Draws the expanding/collapsing active app with organic squircle-to-capsule-to-screen morphing,
+             * synchronized X/Y scaling, and Liquid Glass lighting.
              */
             function drawOpenApp() {
-                if (state.activeAppIndex === null || (state.renderProgress <= 0.0002 && state.renderProgressX <= 0.0002)) {
+                if (state.activeAppIndex === null || state.animProgress <= 0.0002) {
                     return;
                 }
 
@@ -569,41 +825,56 @@
 
                 const vw = window.innerWidth;
                 const vh = window.innerHeight;
-                const py = state.renderProgress;
-                const px = state.renderProgressX;
-                const clampedP = Math.max(0, Math.min(1, py));
+                const p = Math.max(0, Math.min(1, state.animProgress));
 
-                // Direct interpolation from the tapped icon rect to full screen (no sideways drift)
-                const curW = app.width + (vw - app.width) * px;
-                const curH = app.height + (vh - app.height) * py;
-                const curX = app.x + (0 - app.x) * px;
-                const curY = app.y + (0 - app.y) * py;
+                // Account for subtle press-down compression at the start of expansion
+                const pressAmt = state.pressValues[state.activeAppIndex] || 0;
+                const startScale = 1.0 - pressAmt * 0.08 * (1 - p);
+                const startW = app.width * startScale;
+                const startH = app.height * startScale;
+                const startX = app.x + (app.width - startW) * 0.5;
+                const startY = app.y + (app.height - startH) * 0.5;
 
-                // Smoothly morphs from squircle icon to rounded sheet/screen corners on open & close
-                const openCornerR = Math.min(vw, vh) * 0.115;
-                const settledCornerR = vw <= 500 ? 0 : 44;
-                const morphCurve = Math.sin(clampedP * Math.PI);
-                const baseRadius = app.radius * (1 - clampedP) + settledCornerR * clampedP;
-                const curRadius = Math.max(0, baseRadius + openCornerR * morphCurve * 0.65);
+                // Synchronized X/Y interpolation from exact icon position/size to full-screen window
+                const curX = startX + (0 - startX) * p;
+                const curY = startY + (0 - startY) * p;
+                const curW = startW + (vw - startW) * p;
+                const curH = startH + (vh - startH) * p;
 
-                // Subtle Liquid Glass rim & sheen during mid-transition (especially visible on close)
-                const glassPulse = Math.sin(clampedP * Math.PI);
+                // Organic corner-radius morph: squircle -> large rounded vertical capsule -> screen corners
+                const capsuleBell = Math.sin(p * Math.PI);
+                const capsuleRadius = Math.min(curW, curH) * 0.34 * capsuleBell;
+                const endCornerR = vw <= 500 ? 0 : 44;
+                const baseRadius = app.radius * (1 - p) + endCornerR * p;
+                const curRadius = Math.max(0, baseRadius * (1 - capsuleBell * 0.65) + capsuleRadius);
 
                 ctx.save();
 
-                drawSquirclePath(ctx, curX, curY, curW, curH, curRadius);
+                // Deep cinematic elevation shadow during mid-transition
+                if (capsuleBell > 0.005) {
+                    ctx.shadowColor = `rgba(0, 0, 0, ${0.52 * capsuleBell})`;
+                    ctx.shadowBlur = 44 * capsuleBell;
+                    ctx.shadowOffsetY = 16 * capsuleBell;
+                }
+
+                drawLiquidMorphPath(ctx, curX, curY, curW, curH, curRadius, capsuleBell);
                 ctx.fillStyle = app.color;
                 ctx.fill();
 
-                if (glassPulse > 0.005) {
-                    const sheenGrad = ctx.createLinearGradient(curX, curY, curX + curW, curY + curH * 0.75);
-                    sheenGrad.addColorStop(0, `rgba(255, 255, 255, ${0.22 * glassPulse})`);
-                    sheenGrad.addColorStop(0.5, `rgba(255, 255, 255, ${0.05 * glassPulse})`);
+                // Reset shadow before drawing internal glass lighting and rim highlight
+                ctx.shadowColor = 'transparent';
+                ctx.shadowBlur = 0;
+                ctx.shadowOffsetY = 0;
+
+                if (capsuleBell > 0.005) {
+                    const sheenGrad = ctx.createLinearGradient(curX, curY, curX + curW * 0.85, curY + curH * 0.75);
+                    sheenGrad.addColorStop(0, `rgba(255, 255, 255, ${0.24 * capsuleBell})`);
+                    sheenGrad.addColorStop(0.45, `rgba(255, 255, 255, ${0.06 * capsuleBell})`);
                     sheenGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
                     ctx.fillStyle = sheenGrad;
                     ctx.fill();
 
-                    ctx.strokeStyle = `rgba(255, 255, 255, ${0.32 * glassPulse})`;
+                    ctx.strokeStyle = `rgba(255, 255, 255, ${0.32 * capsuleBell})`;
                     ctx.lineWidth = 1.5;
                     ctx.stroke();
                 }
@@ -612,7 +883,7 @@
             }
 
             /**
-             * Main single-pass render function. Resets transform cleanly every frame for high-DPI displays.
+             * Main single-pass render function with high-DPI support.
              */
             function renderCanvas() {
                 const dpr = window.devicePixelRatio || 1;
@@ -630,144 +901,80 @@
             }
 
             /**
-             * Advances a single damped harmonic spring step over a fixed 120 FPS (1/120s) time step.
+             * Advances the unified damped spring physics and icon press feedback for a small sub-step `dt`.
+             * Critically-damped response gives fast initial launch/collapse acceleration and a silky,
+             * bounce-free finish while preserving velocity if interrupted mid-flight.
              */
-            function stepSpring120Hz(current, target, velocity, stiffness, damping) {
-                const displacement = current - target;
-                const springForce = -stiffness * displacement;
-                const dampingForce = -damping * velocity;
-                const acceleration = springForce + dampingForce;
+            function stepPhysics(dt) {
+                // Critically-damped spring constants (zeta ~ 1.0) for snappy, organic iOS 26 motion
+                const stiffness = state.animTarget === 1 ? 390 : 370;
+                const damping = state.animTarget === 1 ? 39.5 : 38.5;
 
-                const nextVelocity = velocity + acceleration * FIXED_DT;
-                const nextValue = current + nextVelocity * FIXED_DT;
-                return { value: nextValue, velocity: nextVelocity };
-            }
+                const displacement = state.animProgress - state.animTarget;
+                const acceleration = -stiffness * displacement - damping * state.animVelocity;
 
-            /**
-             * Executes a single 120 FPS (1/120s) physics tick for all springs and icon press states.
-             */
-            function stepPhysics120Hz(stiffnessY, dampingY, stiffnessX, dampingX) {
-                state.prevAnimProgress = state.animProgress;
-                state.prevAnimProgressX = state.animProgressX;
+                state.animVelocity += acceleration * dt;
+                state.animProgress += state.animVelocity * dt;
 
-                const resY = stepSpring120Hz(
-                    state.animProgress,
-                    state.animTarget,
-                    state.animVelocity,
-                    stiffnessY,
-                    dampingY
-                );
-                state.animProgress = resY.value;
-                state.animVelocity = resY.velocity;
+                // Prevent negative undershoot on close or excessive overshoot on open
+                if (state.animTarget === 0 && state.animProgress < 0) {
+                    state.animProgress = 0;
+                    state.animVelocity = 0;
+                } else if (state.animTarget === 1 && state.animProgress > 1.006) {
+                    state.animProgress = 1.006;
+                    if (state.animVelocity > 0) state.animVelocity = 0;
+                }
 
-                const resX = stepSpring120Hz(
-                    state.animProgressX,
-                    state.animTarget,
-                    state.animVelocityX,
-                    stiffnessX,
-                    dampingX
-                );
-                state.animProgressX = resX.value;
-                state.animVelocityX = resX.velocity;
-
-                // Rate-independent exponential smoothing tuned for 120 FPS (1/120s step)
-                const pressFactor = 1 - Math.exp(-36 * FIXED_DT);
+                // Frame-rate-independent exponential smoothing for tactile icon press-down
+                const pressAlpha = 1 - Math.exp(-34 * dt);
                 for (let i = 0; i < state.pressValues.length; i++) {
-                    state.prevPressValues[i] = state.pressValues[i];
                     const targetPress = state.pressedAppIndex === i ? 1 : 0;
-                    state.pressValues[i] += (targetPress - state.pressValues[i]) * pressFactor;
+                    state.pressValues[i] += (targetPress - state.pressValues[i]) * pressAlpha;
                     if (Math.abs(targetPress - state.pressValues[i]) < 0.002) {
                         state.pressValues[i] = targetPress;
                     }
                 }
-
-                // Clamp bounds to prevent negative undershoot on close or excessive overshoot on open
-                if (state.animTarget === 0) {
-                    if (state.animProgress < 0) {
-                        state.animProgress = 0;
-                        state.animVelocity = 0;
-                    }
-                    if (state.animProgressX < 0) {
-                        state.animProgressX = 0;
-                        state.animVelocityX = 0;
-                    }
-                }
-                if (state.animProgress > 1.015) {
-                    state.animProgress = 1.015;
-                    if (state.animVelocity > 0) state.animVelocity = 0;
-                }
-                if (state.animProgressX > 1.015) {
-                    state.animProgressX = 1.015;
-                    if (state.animVelocityX > 0) state.animVelocityX = 0;
-                }
             }
 
             /**
-             * Animation loop driven by requestAnimationFrame locked to a 120 FPS fixed-timestep
-             * simulation with sub-frame interpolation for silky-smooth rendering across any display rate.
+             * Delta-time requestAnimationFrame loop compatible with 60Hz, 90Hz, 120Hz, and 144Hz+ displays.
              */
             function animationLoop(timestamp) {
                 if (state.lastTimestamp === null) {
                     state.lastTimestamp = timestamp;
                 }
 
-                // Compute elapsed time in seconds and clamp to prevent jumps on tab switch
-                const frameTime = Math.min((timestamp - state.lastTimestamp) / 1000, 0.05);
+                // Clamp frame delta to 50ms to prevent jumps after tab switching
+                let remainingDt = Math.min((timestamp - state.lastTimestamp) / 1000, 0.05);
                 state.lastTimestamp = timestamp;
-                state.accumulator += frameTime;
 
-                // Snappy iOS 26 spring timing: brisk, fluid launch and immediate, controlled collapse
-                const stiffnessY = state.animTarget === 1 ? 490 : 440;
-                const dampingY = state.animTarget === 1 ? 35.5 : 36.5;
-                const stiffnessX = state.animTarget === 1 ? 520 : 460;
-                const dampingX = state.animTarget === 1 ? 36.5 : 37.5;
-
-                // Advance physics in exact 120 FPS (1/120s) steps
-                while (state.accumulator >= FIXED_DT) {
-                    stepPhysics120Hz(stiffnessY, dampingY, stiffnessX, dampingX);
-                    state.accumulator -= FIXED_DT;
+                // Sub-step integration keeps spring behavior identical across all display refresh rates
+                while (remainingDt > 0) {
+                    const dt = Math.min(remainingDt, MAX_SUBSTEP);
+                    stepPhysics(dt);
+                    remainingDt -= dt;
                 }
-
-                // Interpolate between previous and current 120 FPS steps for sub-frame precision
-                const alpha = Math.max(0, Math.min(1, state.accumulator / FIXED_DT));
-                state.renderProgress = state.prevAnimProgress + (state.animProgress - state.prevAnimProgress) * alpha;
-                state.renderProgressX = state.prevAnimProgressX + (state.animProgressX - state.prevAnimProgressX) * alpha;
 
                 let pressActive = state.pressedAppIndex !== null;
                 for (let i = 0; i < state.pressValues.length; i++) {
-                    state.renderPressValues[i] =
-                        state.prevPressValues[i] + (state.pressValues[i] - state.prevPressValues[i]) * alpha;
-                    if (state.renderPressValues[i] > 0.002 && state.renderPressValues[i] < 0.998) {
+                    if (state.pressValues[i] > 0.002 && state.pressValues[i] < 0.998) {
                         pressActive = true;
+                        break;
                     }
                 }
 
-                const isSettledY =
+                const isSettled =
                     Math.abs(state.animProgress - state.animTarget) < 0.0005 &&
                     Math.abs(state.animVelocity) < 0.002;
-                const isSettledX =
-                    Math.abs(state.animProgressX - state.animTarget) < 0.0005 &&
-                    Math.abs(state.animVelocityX) < 0.002;
 
-                if (isSettledY && isSettledX && !pressActive) {
+                if (isSettled && !pressActive) {
                     state.animProgress = state.animTarget;
-                    state.prevAnimProgress = state.animTarget;
-                    state.renderProgress = state.animTarget;
                     state.animVelocity = 0;
 
-                    state.animProgressX = state.animTarget;
-                    state.prevAnimProgressX = state.animTarget;
-                    state.renderProgressX = state.animTarget;
-                    state.animVelocityX = 0;
-
                     for (let i = 0; i < state.pressValues.length; i++) {
-                        const finalPress = state.pressedAppIndex === i ? 1 : 0;
-                        state.pressValues[i] = finalPress;
-                        state.prevPressValues[i] = finalPress;
-                        state.renderPressValues[i] = finalPress;
+                        state.pressValues[i] = state.pressedAppIndex === i ? 1 : 0;
                     }
 
-                    state.accumulator = 0;
                     state.isAnimating = false;
                     state.lastTimestamp = null;
                     state.rafId = null;
@@ -785,7 +992,18 @@
             }
 
             /**
-             * Starts or updates the spring animation target without losing existing momentum.
+             * Ensures the animation loop is running without resetting timestamps if already active.
+             */
+            function ensureLoopRunning() {
+                if (!state.isAnimating) {
+                    state.isAnimating = true;
+                    state.lastTimestamp = null;
+                    state.rafId = requestAnimationFrame(animationLoop);
+                }
+            }
+
+            /**
+             * Sets a new spring target while preserving current position and velocity for seamless reversal.
              */
             function triggerAnimation(target, appIndex) {
                 if (appIndex !== undefined && appIndex !== null) {
@@ -793,12 +1011,12 @@
                 }
                 state.animTarget = target;
 
-                if (!state.isAnimating) {
-                    state.isAnimating = true;
-                    state.lastTimestamp = null;
-                    state.accumulator = 0;
-                    state.rafId = requestAnimationFrame(animationLoop);
+                // Subtle initial velocity boost when launching from complete rest for crisp response
+                if (target === 1 && state.animProgress < 0.02 && Math.abs(state.animVelocity) < 0.5) {
+                    state.animVelocity = 2.2;
                 }
+
+                ensureLoopRunning();
             }
 
             /**
@@ -821,21 +1039,17 @@
             }
 
             /**
-             * Unified pointer interaction handlers (supports mouse and touch without double-firing).
+             * Unified pointer interaction handlers (supports mouse and touch reliably without double-firing).
              */
             function handlePointerDown(e) {
                 if (e.button !== undefined && e.button !== 0) return;
 
-                if (state.activeAppIndex === null || state.animTarget === 0) {
+                // Allow tactile press-down when on home screen or when an app is nearly closed
+                if (state.activeAppIndex === null || (state.animTarget === 0 && state.animProgress < 0.35)) {
                     const hitIndex = hitTestApps(e.clientX, e.clientY);
                     if (hitIndex !== null) {
                         state.pressedAppIndex = hitIndex;
-                        if (!state.isAnimating) {
-                            state.isAnimating = true;
-                            state.lastTimestamp = null;
-                            state.accumulator = 0;
-                            state.rafId = requestAnimationFrame(animationLoop);
-                        }
+                        ensureLoopRunning();
                     }
                 }
             }
@@ -847,13 +1061,13 @@
                 const wasPressed = state.pressedAppIndex;
                 state.pressedAppIndex = null;
 
-                // If an app is currently open or opening, clicking anywhere closes it cleanly
+                // 1. If an app is open or currently opening, tapping anywhere smoothly reverses it closed
                 if (state.activeAppIndex !== null && state.animTarget === 1) {
                     triggerAnimation(0);
                     return;
                 }
 
-                // If an app is closing and the user taps that same app again, catch momentum and reopen it
+                // 2. If an app is currently closing and the user taps that same icon, smoothly reverse back open
                 if (
                     state.activeAppIndex !== null &&
                     state.animTarget === 0 &&
@@ -863,41 +1077,27 @@
                     return;
                 }
 
-                // Otherwise launch the tapped app from its exact home screen position
+                // 3. Launch tapped icon cleanly from its exact home screen position
                 if (hitIndex !== null && (wasPressed === null || wasPressed === hitIndex)) {
                     if (state.activeAppIndex !== hitIndex) {
                         state.animProgress = 0;
-                        state.prevAnimProgress = 0;
-                        state.renderProgress = 0;
                         state.animVelocity = 0;
-                        state.animProgressX = 0;
-                        state.prevAnimProgressX = 0;
-                        state.renderProgressX = 0;
-                        state.animVelocityX = 0;
                     }
                     triggerAnimation(1, hitIndex);
-                } else if (!state.isAnimating && state.pressValues.some(v => v > 0)) {
-                    state.isAnimating = true;
-                    state.lastTimestamp = null;
-                    state.accumulator = 0;
-                    state.rafId = requestAnimationFrame(animationLoop);
+                } else if (state.pressValues.some(v => v > 0)) {
+                    ensureLoopRunning();
                 }
             }
 
             function handlePointerCancel() {
                 if (state.pressedAppIndex !== null) {
                     state.pressedAppIndex = null;
-                    if (!state.isAnimating) {
-                        state.isAnimating = true;
-                        state.lastTimestamp = null;
-                        state.accumulator = 0;
-                        state.rafId = requestAnimationFrame(animationLoop);
-                    }
+                    ensureLoopRunning();
                 }
             }
 
             /**
-             * Handles viewport resizing and updates canvas dimensions cleanly.
+             * Handles viewport resizing and updates high-DPI canvas dimensions cleanly.
              */
             function handleResize() {
                 const dpr = window.devicePixelRatio || 1;
@@ -907,13 +1107,13 @@
                 renderCanvas();
             }
 
-            // Register single, clean event listeners
+            // Register single unified pointer and resize listeners
             window.addEventListener('resize', handleResize);
             canvas.addEventListener('pointerdown', handlePointerDown);
             canvas.addEventListener('pointerup', handlePointerUp);
             canvas.addEventListener('pointercancel', handlePointerCancel);
 
-            // Initial boot
+            // Initial layout and render
             handleResize();
         })();
     </script>
