@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Interactive Mobile Home Screen Canvas</title>
     <style>
+        /* Reset default browser spacing and prevent unwanted touch callouts or scrolling */
         * {
             margin: 0;
             padding: 0;
@@ -57,17 +58,19 @@
                 '#65A30D'  // Olive Lime
             ];
 
-            // Target 120 FPS (8.3333ms per physics frame)
+            // Fixed 120 FPS (120Hz) simulation step: 1 / 120 second (~8.3333ms)
             const TARGET_FPS = 120;
-            const FIXED_TIMESTEP = 1 / TARGET_FPS;
+            const FIXED_DT = 1 / TARGET_FPS;
 
-            // Application state
+            // Application and spring animation state
             const state = {
                 appRects: [],
-                phoneBounds: { x: 0, y: 0, width: 390, height: 800, scale: 1 },
+                phoneBounds: { x: 0, y: 0, width: 390, height: 844, scale: 1 },
                 activeAppIndex: null,
                 pressedAppIndex: null,
                 pressValues: new Array(15).fill(0),
+                prevPressValues: new Array(15).fill(0),
+                renderPressValues: new Array(15).fill(0),
                 animProgress: 0,
                 animVelocity: 0,
                 animProgressX: 0,
@@ -457,24 +460,21 @@
             }
 
             /**
-             * Draws all 15 solid-colored, iconless, nameless squircle app icons.
+             * Draws all 15 solid-colored squircle app icons (12 grid + 3 dock) without removing any apps.
              */
             function drawAppIcons() {
                 const p = Math.max(0, Math.min(1, state.renderProgress));
                 const activeApp = state.activeAppIndex !== null ? state.appRects[state.activeAppIndex] : null;
+                const s = state.phoneBounds.scale;
 
                 ctx.save();
                 for (let i = 0; i < state.appRects.length; i++) {
-                    // Hide the static icon when it is currently expanding/collapsing
-                    if (state.activeAppIndex === i && p > 0.0005) {
-                        continue;
-                    }
-
                     const app = state.appRects[i];
-                    const pressAmt = state.pressValues[i] || 0;
-                    const pressScale = 1.0 - pressAmt * 0.11;
+                    const isDockApp = i >= 12;
+                    const pressAmt = state.renderPressValues[i] || 0;
+                    const pressScale = 1.0 - pressAmt * 0.1;
 
-                    // Subtle radial dispersion wave pushing neighboring icons slightly outward during launch
+                    // iOS 26 grid & dock depth/parallax motion during transition while keeping all 15 icons visible
                     let offsetX = 0;
                     let offsetY = 0;
                     let neighborScale = 1.0;
@@ -482,11 +482,14 @@
                         const dx = (app.x + app.width / 2) - (activeApp.x + activeApp.width / 2);
                         const dy = (app.y + app.height / 2) - (activeApp.y + activeApp.height / 2);
                         const dist = Math.hypot(dx, dy) || 1;
-                        const falloff = Math.max(0, 1 - dist / (320 * state.phoneBounds.scale));
-                        const push = Math.sin(p * Math.PI * 0.85) * 14 * state.phoneBounds.scale * falloff;
+                        const falloff = Math.max(0, 1 - dist / (340 * s));
+                        const wave = Math.sin(p * Math.PI);
+                        const push = wave * (isDockApp ? 16 : 9) * s * falloff;
+                        const dockLift = isDockApp ? (wave * 10 - p * 4) * s : 0;
+
                         offsetX = (dx / dist) * push;
-                        offsetY = (dy / dist) * push;
-                        neighborScale = 1 - p * 0.05 * falloff;
+                        offsetY = (dy / dist) * push + dockLift;
+                        neighborScale = 1 - p * (isDockApp ? 0.055 : 0.04) * falloff;
                     }
 
                     const finalScale = pressScale * neighborScale;
@@ -497,18 +500,18 @@
                     const x = cx - w / 2;
                     const y = cy - h / 2;
 
-                    ctx.save();
-                    ctx.shadowColor = 'rgba(0, 0, 0, 0.24)';
-                    ctx.shadowBlur = (10 - pressAmt * 4) * state.phoneBounds.scale;
-                    ctx.shadowOffsetY = (4 - pressAmt * 2) * state.phoneBounds.scale;
+                    // Fade the underlying icon smoothly as the full-screen window covers it
+                    const alpha = state.activeAppIndex === i ? Math.max(0, 1 - p * 1.45) : 1;
 
+                    ctx.save();
+                    ctx.globalAlpha = alpha;
                     drawSquirclePath(ctx, x, y, w, h, app.radius * finalScale);
                     ctx.fillStyle = app.color;
                     ctx.fill();
 
-                    // Subtle top-edge highlight for tactile depth
-                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-                    ctx.lineWidth = 1;
+                    // Subtle Liquid Glass specular rim highlight on icons
+                    ctx.strokeStyle = `rgba(255, 255, 255, ${isDockApp ? 0.34 : 0.22})`;
+                    ctx.lineWidth = Math.max(0.8, 1.1 * s);
                     ctx.stroke();
                     ctx.restore();
                 }
@@ -516,7 +519,7 @@
             }
 
             /**
-             * Draws the home screen layer with depth scaling and dimming during app launch.
+             * Draws the home screen layer with iOS 26 depth zoom-out, subtle vertical parallax, and soft fade.
              */
             function drawHomeScreen() {
                 const pb = state.phoneBounds;
@@ -524,14 +527,16 @@
 
                 ctx.save();
 
-                // Smooth wallpaper depth zoom-out and vertical parallax shift as an app opens
+                // iOS 26 home screen recedes with depth scale and gentle parallax as an app opens
                 if (p > 0.0001) {
-                    const bgScale = 1 - p * 0.085;
+                    const bgScale = 1 - p * 0.075;
+                    const parallaxY = -p * 10 * pb.scale;
                     const cx = pb.x + pb.width / 2;
                     const cy = pb.y + pb.height / 2;
-                    ctx.translate(cx, cy - p * 12 * pb.scale);
+                    ctx.translate(cx, cy + parallaxY);
                     ctx.scale(bgScale, bgScale);
                     ctx.translate(-cx, -cy);
+                    ctx.globalAlpha = 1 - p * 0.24;
                 }
 
                 drawStatusBar(pb);
@@ -540,17 +545,19 @@
 
                 ctx.restore();
 
-                // Smooth backdrop scrim overlay
+                // Soft frosted backdrop veil behind the shrinking/expanding window (seen in closing frames)
                 if (p > 0.0001) {
                     ctx.save();
-                    ctx.fillStyle = `rgba(10, 15, 30, ${p * 0.52})`;
+                    ctx.fillStyle = `rgba(12, 16, 24, ${p * 0.42})`;
                     ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
                     ctx.restore();
                 }
             }
 
             /**
-             * Draws the expanding/collapsing active app with dual-axis spring morphing and parabolic arc flight.
+             * Draws the expanding/collapsing active app matching the captured iOS 26 open & close motion:
+             * smooth scale/morph out from the icon into a rounded full-screen sheet, and smooth scale-down
+             * back into a rounded squircle tile on close with Liquid Glass edge highlight.
              */
             function drawOpenApp() {
                 if (state.activeAppIndex === null || (state.renderProgress <= 0.0002 && state.renderProgressX <= 0.0002)) {
@@ -566,46 +573,37 @@
                 const px = state.renderProgressX;
                 const clampedP = Math.max(0, Math.min(1, py));
 
-                // Parabolic horizontal/vertical flight arc so the window lifts outward smoothly
-                const arcFactor = Math.sin(clampedP * Math.PI);
-                const iconCenterX = app.x + app.width / 2;
-                const screenCenterX = vw / 2;
-                const arcShiftX = (iconCenterX - screenCenterX) * 0.12 * arcFactor;
-                const arcLiftY = -18 * state.phoneBounds.scale * arcFactor;
-
-                // Dual-axis interpolation: X expands snappily while Y stretches gracefully
+                // Direct interpolation from the tapped icon rect to full screen (no sideways drift)
                 const curW = app.width + (vw - app.width) * px;
                 const curH = app.height + (vh - app.height) * py;
-                const curX = (app.x + (0 - app.x) * px) + arcShiftX * (1 - clampedP);
-                const curY = (app.y + (0 - app.y) * py) + arcLiftY * (1 - clampedP);
+                const curX = app.x + (0 - app.x) * px;
+                const curY = app.y + (0 - app.y) * py;
 
-                // Morph corner radius smoothly from squircle to screen corners
-                const targetRadius = vw <= 500 ? 0 : 28;
-                const curRadius = Math.max(0, app.radius * (1 - clampedP) + targetRadius * clampedP);
+                // Smoothly morphs from squircle icon to rounded sheet/screen corners on open & close
+                const openCornerR = Math.min(vw, vh) * 0.115;
+                const settledCornerR = vw <= 500 ? 0 : 44;
+                const morphCurve = Math.sin(clampedP * Math.PI);
+                const baseRadius = app.radius * (1 - clampedP) + settledCornerR * clampedP;
+                const curRadius = Math.max(0, baseRadius + openCornerR * morphCurve * 0.65);
+
+                // Subtle Liquid Glass rim & sheen during mid-transition (especially visible on close)
+                const glassPulse = Math.sin(clampedP * Math.PI);
 
                 ctx.save();
-
-                // Dynamic elevation shadow during mid-flight
-                if (arcFactor > 0.005) {
-                    ctx.shadowColor = `rgba(0, 0, 0, ${0.42 * arcFactor})`;
-                    ctx.shadowBlur = 40 * arcFactor;
-                    ctx.shadowOffsetY = 16 * arcFactor;
-                }
 
                 drawSquirclePath(ctx, curX, curY, curW, curH, curRadius);
                 ctx.fillStyle = app.color;
                 ctx.fill();
 
-                // Subtle luminous glass sheen that sweeps across during expansion and fades when settled
-                if (arcFactor > 0.005) {
-                    const sheenGrad = ctx.createLinearGradient(curX, curY, curX + curW, curY + curH);
-                    sheenGrad.addColorStop(0, `rgba(255, 255, 255, ${0.22 * arcFactor})`);
-                    sheenGrad.addColorStop(0.5, `rgba(255, 255, 255, ${0.05 * arcFactor})`);
+                if (glassPulse > 0.005) {
+                    const sheenGrad = ctx.createLinearGradient(curX, curY, curX + curW, curY + curH * 0.75);
+                    sheenGrad.addColorStop(0, `rgba(255, 255, 255, ${0.22 * glassPulse})`);
+                    sheenGrad.addColorStop(0.5, `rgba(255, 255, 255, ${0.05 * glassPulse})`);
                     sheenGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
                     ctx.fillStyle = sheenGrad;
                     ctx.fill();
 
-                    ctx.strokeStyle = `rgba(255, 255, 255, ${0.28 * arcFactor})`;
+                    ctx.strokeStyle = `rgba(255, 255, 255, ${0.32 * glassPulse})`;
                     ctx.lineWidth = 1.5;
                     ctx.stroke();
                 }
@@ -632,79 +630,58 @@
             }
 
             /**
-             * Advances a single damped harmonic spring step safely.
+             * Advances a single damped harmonic spring step over a fixed 120 FPS (1/120s) time step.
              */
-            function stepSpring(current, target, velocity, dt, stiffness, damping) {
+            function stepSpring120Hz(current, target, velocity, stiffness, damping) {
                 const displacement = current - target;
                 const springForce = -stiffness * displacement;
                 const dampingForce = -damping * velocity;
                 const acceleration = springForce + dampingForce;
 
-                const nextVelocity = velocity + acceleration * dt;
-                const nextValue = current + nextVelocity * dt;
+                const nextVelocity = velocity + acceleration * FIXED_DT;
+                const nextValue = current + nextVelocity * FIXED_DT;
                 return { value: nextValue, velocity: nextVelocity };
             }
 
             /**
-             * Animation loop driven by requestAnimationFrame locked to a 120Hz (120 FPS) physics step
-             * with sub-frame state interpolation for ultra-smooth visual rendering.
+             * Executes a single 120 FPS (1/120s) physics tick for all springs and icon press states.
              */
-            function animationLoop(timestamp) {
-                if (state.lastTimestamp === null) {
-                    state.lastTimestamp = timestamp;
-                }
+            function stepPhysics120Hz(stiffnessY, dampingY, stiffnessX, dampingX) {
+                state.prevAnimProgress = state.animProgress;
+                state.prevAnimProgressX = state.animProgressX;
 
-                // Compute elapsed time in seconds and clamp to prevent jumps on tab switch
-                const frameTime = Math.min((timestamp - state.lastTimestamp) / 1000, 0.05);
-                state.lastTimestamp = timestamp;
-                state.accumulator += frameTime;
+                const resY = stepSpring120Hz(
+                    state.animProgress,
+                    state.animTarget,
+                    state.animVelocity,
+                    stiffnessY,
+                    dampingY
+                );
+                state.animProgress = resY.value;
+                state.animVelocity = resY.velocity;
 
-                // Critically-damped, silk-smooth spring curves (zero harsh bounce, organic glide)
-                const stiffnessY = state.animTarget === 1 ? 260 : 340;
-                const dampingY = state.animTarget === 1 ? 30.5 : 35.5;
-                const stiffnessX = state.animTarget === 1 ? 330 : 290;
-                const dampingX = state.animTarget === 1 ? 34.5 : 33.0;
+                const resX = stepSpring120Hz(
+                    state.animProgressX,
+                    state.animTarget,
+                    state.animVelocityX,
+                    stiffnessX,
+                    dampingX
+                );
+                state.animProgressX = resX.value;
+                state.animVelocityX = resX.velocity;
 
-                // Step spring physics in exact 120Hz (1/120s) increments
-                while (state.accumulator >= FIXED_TIMESTEP) {
-                    state.prevAnimProgress = state.animProgress;
-                    state.prevAnimProgressX = state.animProgressX;
-
-                    const resY = stepSpring(
-                        state.animProgress,
-                        state.animTarget,
-                        state.animVelocity,
-                        FIXED_TIMESTEP,
-                        stiffnessY,
-                        dampingY
-                    );
-                    state.animProgress = resY.value;
-                    state.animVelocity = resY.velocity;
-
-                    const resX = stepSpring(
-                        state.animProgressX,
-                        state.animTarget,
-                        state.animVelocityX,
-                        FIXED_TIMESTEP,
-                        stiffnessX,
-                        dampingX
-                    );
-                    state.animProgressX = resX.value;
-                    state.animVelocityX = resX.velocity;
-
-                    // Smoothly ease per-icon press feedback
-                    for (let i = 0; i < state.pressValues.length; i++) {
-                        const targetPress = state.pressedAppIndex === i ? 1 : 0;
-                        state.pressValues[i] += (targetPress - state.pressValues[i]) * 0.28;
-                        if (Math.abs(targetPress - state.pressValues[i]) < 0.002) {
-                            state.pressValues[i] = targetPress;
-                        }
+                // Rate-independent exponential smoothing tuned for 120 FPS (1/120s step)
+                const pressFactor = 1 - Math.exp(-36 * FIXED_DT);
+                for (let i = 0; i < state.pressValues.length; i++) {
+                    state.prevPressValues[i] = state.pressValues[i];
+                    const targetPress = state.pressedAppIndex === i ? 1 : 0;
+                    state.pressValues[i] += (targetPress - state.pressValues[i]) * pressFactor;
+                    if (Math.abs(targetPress - state.pressValues[i]) < 0.002) {
+                        state.pressValues[i] = targetPress;
                     }
-
-                    state.accumulator -= FIXED_TIMESTEP;
                 }
 
-                // Prevent negative undershoot when closing or extreme overshooting when opening
+                // Clamp bounds to prevent negative undershoot on close or excessive overshoot on open
                 if (state.animTarget === 0) {
                     if (state.animProgress < 0) {
                         state.animProgress = 0;
@@ -723,13 +700,47 @@
                     state.animProgressX = 1.015;
                     if (state.animVelocityX > 0) state.animVelocityX = 0;
                 }
+            }
 
-                // Sub-frame alpha interpolation eliminates any micro-stutter between physics ticks and display refresh
-                const alpha = Math.max(0, Math.min(1, state.accumulator / FIXED_TIMESTEP));
+            /**
+             * Animation loop driven by requestAnimationFrame locked to a 120 FPS fixed-timestep
+             * simulation with sub-frame interpolation for silky-smooth rendering across any display rate.
+             */
+            function animationLoop(timestamp) {
+                if (state.lastTimestamp === null) {
+                    state.lastTimestamp = timestamp;
+                }
+
+                // Compute elapsed time in seconds and clamp to prevent jumps on tab switch
+                const frameTime = Math.min((timestamp - state.lastTimestamp) / 1000, 0.05);
+                state.lastTimestamp = timestamp;
+                state.accumulator += frameTime;
+
+                // Snappy iOS 26 spring timing: brisk, fluid launch and immediate, controlled collapse
+                const stiffnessY = state.animTarget === 1 ? 490 : 440;
+                const dampingY = state.animTarget === 1 ? 35.5 : 36.5;
+                const stiffnessX = state.animTarget === 1 ? 520 : 460;
+                const dampingX = state.animTarget === 1 ? 36.5 : 37.5;
+
+                // Advance physics in exact 120 FPS (1/120s) steps
+                while (state.accumulator >= FIXED_DT) {
+                    stepPhysics120Hz(stiffnessY, dampingY, stiffnessX, dampingX);
+                    state.accumulator -= FIXED_DT;
+                }
+
+                // Interpolate between previous and current 120 FPS steps for sub-frame precision
+                const alpha = Math.max(0, Math.min(1, state.accumulator / FIXED_DT));
                 state.renderProgress = state.prevAnimProgress + (state.animProgress - state.prevAnimProgress) * alpha;
                 state.renderProgressX = state.prevAnimProgressX + (state.animProgressX - state.prevAnimProgressX) * alpha;
 
-                const pressActive = state.pressValues.some(v => v > 0.002 && v < 0.998) || state.pressedAppIndex !== null;
+                let pressActive = state.pressedAppIndex !== null;
+                for (let i = 0; i < state.pressValues.length; i++) {
+                    state.renderPressValues[i] =
+                        state.prevPressValues[i] + (state.pressValues[i] - state.prevPressValues[i]) * alpha;
+                    if (state.renderPressValues[i] > 0.002 && state.renderPressValues[i] < 0.998) {
+                        pressActive = true;
+                    }
+                }
 
                 const isSettledY =
                     Math.abs(state.animProgress - state.animTarget) < 0.0005 &&
@@ -748,6 +759,13 @@
                     state.prevAnimProgressX = state.animTarget;
                     state.renderProgressX = state.animTarget;
                     state.animVelocityX = 0;
+
+                    for (let i = 0; i < state.pressValues.length; i++) {
+                        const finalPress = state.pressedAppIndex === i ? 1 : 0;
+                        state.pressValues[i] = finalPress;
+                        state.prevPressValues[i] = finalPress;
+                        state.renderPressValues[i] = finalPress;
+                    }
 
                     state.accumulator = 0;
                     state.isAnimating = false;
@@ -774,12 +792,6 @@
                     state.activeAppIndex = appIndex;
                 }
                 state.animTarget = target;
-
-                // Subtle initial impulse when launching from rest for responsive feedback
-                if (target === 1 && state.animProgress < 0.05 && Math.abs(state.animVelocity) < 0.5) {
-                    state.animVelocity = 2.0;
-                    state.animVelocityX = 2.6;
-                }
 
                 if (!state.isAnimating) {
                     state.isAnimating = true;
