@@ -68,22 +68,55 @@
                 '#9333EA'  // Royal Violet
             ];
 
+            // 24 iOS app definitions matching the reference icon sheet for Phone mode
+            const PHONE_APPS = [
+                { id: 'phone', name: 'Phone', bg: ['#34D399', '#16A34A'], openBg: '#16A34A' },
+                { id: 'messages', name: 'Messages', bg: ['#4ADE80', '#16A34A'], openBg: '#16A34A' },
+                { id: 'safari', name: 'Safari', bg: ['#38BDF8', '#1D4ED8'], openBg: '#1D4ED8' },
+                { id: 'camera', name: 'Camera', bg: ['#D4D4D8', '#71717A'], openBg: '#27272A' },
+                { id: 'mail', name: 'Mail', bg: ['#38BDF8', '#2563EB'], openBg: '#2563EB' },
+                { id: 'photos', name: 'Photos', bg: ['#FFFFFF', '#F1F5F9'], openBg: '#F8FAFC' },
+                { id: 'calendar', name: 'Calendar', bg: ['#FFFFFF', '#F1F5F9'], openBg: '#FFFFFF' },
+                { id: 'clock', name: 'Clock', bg: ['#27272A', '#09090B'], openBg: '#18181B' },
+                { id: 'maps', name: 'Maps', bg: ['#E2E8F0', '#CBD5E1'], openBg: '#3B82F6' },
+                { id: 'weather', name: 'Weather', bg: ['#38BDF8', '#2563EB'], openBg: '#1E40AF' },
+                { id: 'notes', name: 'Notes', bg: ['#FEF9C3', '#FEF08A'], openBg: '#FEFCE8' },
+                { id: 'reminders', name: 'Reminders', bg: ['#FFFFFF', '#F1F5F9'], openBg: '#F8FAFC' },
+                { id: 'wallet', name: 'Wallet', bg: ['#1E293B', '#090D16'], openBg: '#0F172A' },
+                { id: 'appstore', name: 'App Store', bg: ['#38BDF8', '#1D4ED8'], openBg: '#1D4ED8' },
+                { id: 'settings', name: 'Settings', bg: ['#A8A29E', '#57534E'], openBg: '#44403C' },
+                { id: 'files', name: 'Files', bg: ['#E0F2FE', '#BAE6FD'], openBg: '#0284C7' },
+                { id: 'health', name: 'Health', bg: ['#FFFFFF', '#F1F5F9'], openBg: '#FFF1F2' },
+                { id: 'music', name: 'Music', bg: ['#FB7185', '#E11D48'], openBg: '#E11D48' },
+                { id: 'voicememos', name: 'Voice Memos', bg: ['#27272A', '#09090B'], openBg: '#18181B' },
+                { id: 'calculator', name: 'Calculator', bg: ['#3F3F46', '#18181B'], openBg: '#18181B' },
+                { id: 'contacts', name: 'Contacts', bg: ['#818CF8', '#4F46E5'], openBg: '#4338CA' },
+                { id: 'compass', name: 'Compass', bg: ['#1E293B', '#090D16'], openBg: '#0F172A' },
+                { id: 'shortcuts', name: 'Shortcuts', bg: ['#312E81', '#1E1B4B'], openBg: '#1E1B4B' },
+                { id: 'home', name: 'Home', bg: ['#FBBF24', '#F59E0B'], openBg: '#D97706' }
+            ];
+
             // Sub-stepped delta-time physics cap for stability across 60Hz, 90Hz, 120Hz, and 144Hz+ displays
             const MAX_SUBSTEP = 1 / 120;
 
             // Unified spring & interaction state
             const state = {
                 appRects: [],
-                deviceMode: 'auto', // 'auto' | 'phone' | 'tablet' | 'pc'
+                deviceMode: 'auto', // 'auto' | 'phone' | 'tablet' | 'pc' | 'fold'
                 isTablet: false,
                 isPC: false,
+                isFold: false,
+                foldProgress: 0,      // 0 = folded cover screen, 1 = unfolded inner screen
+                foldVelocity: 0,
+                foldTarget: 0,
+                fButtonRect: { x: 0, y: 0, r: 16 },
                 menuOpen: false,
                 oButtonRect: { x: 0, y: 0, r: 16 },
                 menuRects: [],
                 phoneBounds: { x: 0, y: 0, width: 390, height: 844, scale: 1 },
                 activeAppIndex: null,
                 pressedAppIndex: null,
-                pressValues: new Array(24).fill(0),
+                pressValues: new Array(28).fill(0),
                 animProgress: 0,
                 animVelocity: 0,
                 animTarget: 0,
@@ -93,35 +126,7 @@
             };
 
             /**
-             * Draws a smooth rounded rectangle / squircle path.
-             */
-            function drawSquirclePath(context, x, y, width, height, radius) {
-                const r = Math.max(0, Math.min(radius, width / 2, height / 2));
-                context.beginPath();
-                context.moveTo(x + r, y);
-                context.lineTo(x + width - r, y);
-                context.quadraticCurveTo(x + width, y, x + width, y + r);
-                context.lineTo(x + width, y + height - r);
-                context.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
-                context.lineTo(x + r, y + height);
-                context.quadraticCurveTo(x, y + height, x, y + height - r);
-                context.lineTo(x, y + r);
-                context.quadraticCurveTo(x, y, x + r, y);
-                context.closePath();
-            }
-
-            /**
-             * Draws a standard pill / rounded rectangle path.
-             */
-            function drawRoundRectPath(context, x, y, width, height, radius) {
-                const r = Math.max(0, Math.min(radius, width / 2, height / 2));
-                context.beginPath();
-                context.roundRect(x, y, width, height, r);
-                context.closePath();
-            }
-
-            /**
-             * Resolves active mode ('phone', 'tablet', or 'pc') from user override or viewport dimensions.
+             * Resolves active mode ('phone', 'tablet', 'pc', or 'fold') from user override or viewport dimensions.
              */
             function resolveDeviceMode(vw, vh) {
                 if (state.deviceMode !== 'auto') {
@@ -133,21 +138,23 @@
             }
 
             /**
-             * Computes hit-box geometry for the circular 'O' layout selector button and its popover options.
+             * Computes hit-box geometry for the circular 'O' layout selector button, 'F' fold button, and popover options.
              */
             function computeSelectorLayout(vw, vh, scale) {
-                const s = Math.max(0.85, Math.min(1.2, scale));
+                const s = Math.max(0.85, Math.min(1.15, scale));
                 const r = 17 * s;
-                const btnX = state.isPC ? vw - 220 * s : Math.min(vw - 28 * s, state.phoneBounds.x + state.phoneBounds.width - 28 * s);
-                const btnY = state.isPC ? 15 * s : state.phoneBounds.y + 44 * s;
+                const btnX = state.isPC ? vw - 220 * s : vw - 26 * s;
+                const btnY = state.isPC ? 15 * s : 28 * s;
                 state.oButtonRect = { x: btnX, y: btnY, r: r };
+                state.fButtonRect = { x: btnX - (r * 2 + 10 * s), y: btnY, r: r };
 
                 const options = [
+                    { id: 'fold', label: 'Foldable (F)' },
                     { id: 'tablet', label: 'Tablet' },
                     { id: 'pc', label: 'PC' },
                     { id: 'phone', label: 'Phone' }
                 ];
-                const itemW = 112 * s;
+                const itemW = 124 * s;
                 const itemH = 34 * s;
                 const gap = 6 * s;
                 const panelX = Math.max(12, Math.min(vw - itemW - 12, btnX - itemW + r));
@@ -166,7 +173,7 @@
 
             /**
              * Calculates responsive device bounds and exact coordinates for all apps
-             * across Phone, Tablet, and PC modes, plus the circular 'O' mode selector button.
+             * across Phone, Tablet, PC, and Foldable modes.
              */
             function computeLayout() {
                 const vw = window.innerWidth;
@@ -174,6 +181,165 @@
                 const mode = resolveDeviceMode(vw, vh);
                 state.isTablet = mode === 'tablet';
                 state.isPC = mode === 'pc';
+                state.isFold = mode === 'fold';
+
+                if (mode === 'fold') {
+                    const fp = Math.max(0, Math.min(1, state.foldProgress));
+                    // Morph smoothly between compact cover aspect (420x580) and wide inner tablet-phone aspect (840x580)
+                    const baseW = 420 + (840 - 420) * fp;
+                    const baseH = 580;
+                    const scale = Math.min((vw * 0.94) / baseW, (vh * 0.90) / baseH);
+
+                    const frameW = baseW * scale;
+                    const frameH = baseH * scale;
+                    const frameX = (vw - frameW) * 0.5;
+                    const frameY = (vh - frameH) * 0.5;
+
+                    state.phoneBounds = {
+                        x: frameX,
+                        y: frameY,
+                        width: frameW,
+                        height: frameH,
+                        scale: scale
+                    };
+
+                    const rects = [];
+                    let colorIdx = 0;
+
+                    if (fp < 0.5) {
+                        // Folded Cover Screen: 4x4 main grid + 4-icon vertical dock on right edge
+                        const padX = frameX + 24 * scale;
+                        const gridW = 286 * scale;
+                        const cols = 4;
+                        const rows = 4;
+                        const iconSize = 54 * scale;
+                        const iconRadius = 14 * scale;
+                        const colGap = (gridW - cols * iconSize) / (cols - 1);
+                        const gridStartY = frameY + 178 * scale;
+                        const rowGap = 24 * scale;
+
+                        for (let r = 0; r < rows; r++) {
+                            for (let c = 0; c < cols; c++) {
+                                const def = PHONE_APPS[colorIdx % PHONE_APPS.length];
+                                rects.push({
+                                    index: colorIdx,
+                                    x: padX + c * (iconSize + colGap),
+                                    y: gridStartY + r * (iconSize + rowGap),
+                                    width: iconSize,
+                                    height: iconSize,
+                                    radius: iconRadius,
+                                    color: def.openBg,
+                                    iconDef: def,
+                                    showLabel: false,
+                                    isDock: false
+                                });
+                                colorIdx++;
+                            }
+                        }
+
+                        // Vertical dock pill on right edge (Phone, Safari, Messages, Music)
+                        const dockIds = [0, 2, 1, 17];
+                        const dockIconSize = 48 * scale;
+                        const dockX = frameX + frameW - 68 * scale;
+                        const dockStartY = frameY + 180 * scale;
+                        const dockGap = 18 * scale;
+                        for (let d = 0; d < 4; d++) {
+                            const def = PHONE_APPS[dockIds[d]];
+                            rects.push({
+                                index: colorIdx,
+                                x: dockX,
+                                y: dockStartY + d * (dockIconSize + dockGap),
+                                width: dockIconSize,
+                                height: dockIconSize,
+                                radius: 13 * scale,
+                                color: def.openBg,
+                                iconDef: def,
+                                showLabel: false,
+                                isDock: true
+                            });
+                            colorIdx++;
+                        }
+                    } else {
+                        // Unfolded Inner Screen: Top-right 4x2 mini grid + two 8-icon bottom rows + right vertical dock
+                        const iconSize = 54 * scale;
+                        const iconRadius = 14 * scale;
+
+                        // Top-right 4x2 icon block beside Weather & Photo widgets
+                        const topGridX = frameX + 368 * scale;
+                        const topGridY = frameY + 46 * scale;
+                        const topColGap = 28 * scale;
+                        const topRowGap = 22 * scale;
+                        for (let r = 0; r < 2; r++) {
+                            for (let c = 0; c < 4; c++) {
+                                const def = PHONE_APPS[colorIdx % PHONE_APPS.length];
+                                rects.push({
+                                    index: colorIdx,
+                                    x: topGridX + c * (iconSize + topColGap),
+                                    y: topGridY + r * (iconSize + topRowGap),
+                                    width: iconSize,
+                                    height: iconSize,
+                                    radius: iconRadius,
+                                    color: def.openBg,
+                                    iconDef: def,
+                                    showLabel: false,
+                                    isDock: false
+                                });
+                                colorIdx++;
+                            }
+                        }
+
+                        // Two 8-column rows spanning the lower half
+                        const botGridX = frameX + 44 * scale;
+                        const botGridY = frameY + 216 * scale;
+                        const botColGap = 28 * scale;
+                        const botRowGap = 36 * scale;
+                        for (let r = 0; r < 2; r++) {
+                            for (let c = 0; c < 8; c++) {
+                                const def = PHONE_APPS[colorIdx % PHONE_APPS.length];
+                                rects.push({
+                                    index: colorIdx,
+                                    x: botGridX + c * (iconSize + botColGap),
+                                    y: botGridY + r * (iconSize + botRowGap),
+                                    width: iconSize,
+                                    height: iconSize,
+                                    radius: iconRadius,
+                                    color: def.openBg,
+                                    iconDef: def,
+                                    showLabel: false,
+                                    isDock: false
+                                });
+                                colorIdx++;
+                            }
+                        }
+
+                        // Right-edge vertical dock pill (Phone, Safari, Messages, Music)
+                        const dockIds = [0, 2, 1, 17];
+                        const dockIconSize = 48 * scale;
+                        const dockX = frameX + frameW - 76 * scale;
+                        const dockStartY = frameY + 216 * scale;
+                        const dockGap = 16 * scale;
+                        for (let d = 0; d < 4; d++) {
+                            const def = PHONE_APPS[dockIds[d]];
+                            rects.push({
+                                index: colorIdx,
+                                x: dockX,
+                                y: dockStartY + d * (dockIconSize + dockGap),
+                                width: dockIconSize,
+                                height: dockIconSize,
+                                radius: 13 * scale,
+                                color: def.openBg,
+                                iconDef: def,
+                                showLabel: false,
+                                isDock: true
+                            });
+                            colorIdx++;
+                        }
+                    }
+
+                    state.appRects = rects;
+                    computeSelectorLayout(vw, vh, scale);
+                    return;
+                }
 
                 if (mode === 'pc') {
                     const scale = Math.min(vw / 1280, vh / 800);
@@ -285,7 +451,7 @@
                     return;
                 }
 
-                // Phone Mode: 4x5 icon grid (20 apps) + 4-app bottom dock
+                // Phone Mode: 4x5 icon grid (20 apps with names underneath) + 4-app bottom dock
                 const baseWidth = 390;
                 const baseHeight = 844;
                 const scale = Math.min(vw / baseWidth, vh / baseHeight);
@@ -318,6 +484,7 @@
                 let colorIdx = 0;
                 for (let r = 0; r < rows; r++) {
                     for (let c = 0; c < cols; c++) {
+                        const def = PHONE_APPS[colorIdx % PHONE_APPS.length];
                         rects.push({
                             index: colorIdx,
                             x: padX + c * (iconSize + colGap),
@@ -325,7 +492,10 @@
                             width: iconSize,
                             height: iconSize,
                             radius: iconRadius,
-                            color: APP_COLORS[colorIdx % APP_COLORS.length]
+                            color: def.openBg,
+                            iconDef: def,
+                            showLabel: true,
+                            isDock: false
                         });
                         colorIdx++;
                     }
@@ -338,6 +508,7 @@
                 const dockStartX = phoneX + (phoneW - dockTotalW) / 2;
 
                 for (let d = 0; d < dockCols; d++) {
+                    const def = PHONE_APPS[colorIdx % PHONE_APPS.length];
                     rects.push({
                         index: colorIdx,
                         x: dockStartX + d * (iconSize + dockGap),
@@ -345,7 +516,10 @@
                         width: iconSize,
                         height: iconSize,
                         radius: iconRadius,
-                        color: APP_COLORS[colorIdx % APP_COLORS.length]
+                        color: def.openBg,
+                        iconDef: def,
+                        showLabel: false,
+                        isDock: true
                     });
                     colorIdx++;
                 }
@@ -355,126 +529,207 @@
             }
 
             /**
-             * Draws the top status/menu bar for PC, Tablet, and Phone modes.
+             * Draws a smooth rounded rectangle / squircle path.
              */
-            function drawStatusBar(pb) {
+            function drawSquirclePath(context, x, y, width, height, radius) {
+                const r = Math.max(0, Math.min(radius, width * 0.5, height * 0.5));
+                context.beginPath();
+                context.moveTo(x + r, y);
+                context.lineTo(x + width - r, y);
+                context.quadraticCurveTo(x + width, y, x + width, y + r);
+                context.lineTo(x + width, y + height - r);
+                context.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+                context.lineTo(x + r, y + height);
+                context.quadraticCurveTo(x, y + height, x, y + height - r);
+                context.lineTo(x, y + r);
+                context.quadraticCurveTo(x, y, x + r, y);
+                context.closePath();
+            }
+
+            /**
+             * Draws a standard pill / rounded rectangle path.
+             */
+            function drawRoundRectPath(context, x, y, width, height, radius) {
+                const r = Math.max(0, Math.min(radius, width * 0.5, height * 0.5));
+                context.beginPath();
+                if (typeof context.roundRect === 'function') {
+                    context.roundRect(x, y, width, height, r);
+                } else {
+                    drawSquirclePath(context, x, y, width, height, r);
+                }
+                context.closePath();
+            }
+
+            /**
+             * Draws a custom asymmetric corner path for the folded cover screen (flat left hinge, rounded right corners).
+             */
+            function drawFoldChassisPath(context, x, y, w, h, leftR, rightR) {
+                context.beginPath();
+                context.moveTo(x + leftR, y);
+                context.lineTo(x + w - rightR, y);
+                context.quadraticCurveTo(x + w, y, x + w, y + rightR);
+                context.lineTo(x + w, y + h - rightR);
+                context.quadraticCurveTo(x + w, y + h, x + w - rightR, y + h);
+                context.lineTo(x + leftR, y + h);
+                context.quadraticCurveTo(x, y + h, x, y + h - leftR);
+                context.lineTo(x, y + leftR);
+                context.quadraticCurveTo(x, y, x + leftR, y);
+                context.closePath();
+            }
+
+            /**
+             * Draws the home screen widgets, page dots, and floating docks for PC, Tablet, Foldable, and Phone modes.
+             */
+            function drawWidgetsAndChrome(pb) {
                 const s = pb.scale;
 
-                if (state.isPC) {
-                    const barH = 30 * s;
+                if (state.isFold) {
+                    const fp = Math.max(0, Math.min(1, state.foldProgress));
                     ctx.save();
-                    ctx.fillStyle = 'rgba(15, 23, 42, 0.30)';
-                    ctx.fillRect(0, 0, window.innerWidth, barH);
 
-                    const midY = barH * 0.5;
-                    let curX = 16 * s;
+                    // Outer metallic bezel & screen surface
+                    const leftR = (6 + 26 * fp) * s;
+                    const rightR = 34 * s;
+                    ctx.shadowColor = 'rgba(0, 0, 0, 0.36)';
+                    ctx.shadowBlur = 28 * s;
+                    ctx.shadowOffsetY = 12 * s;
+                    drawFoldChassisPath(ctx, pb.x, pb.y, pb.width, pb.height, leftR, rightR);
+                    ctx.fillStyle = '#1E3A8A';
+                    ctx.fill();
 
+                    ctx.shadowColor = 'transparent';
+                    ctx.strokeStyle = 'rgba(226, 232, 240, 0.85)';
+                    ctx.lineWidth = 4 * s;
+                    ctx.stroke();
+
+                    // Left hinge spine when folded, or subtle vertical center crease when unfolded
+                    if (fp < 0.35) {
+                        ctx.fillStyle = 'rgba(203, 213, 225, 0.9)';
+                        ctx.fillRect(pb.x - 4 * s, pb.y + 8 * s, 4 * s, pb.height - 16 * s);
+                    } else {
+                        const midX = pb.x + pb.width * 0.5;
+                        const creaseGrad = ctx.createLinearGradient(midX - 10 * s, pb.y, midX + 10 * s, pb.y);
+                        creaseGrad.addColorStop(0, 'rgba(0,0,0,0)');
+                        creaseGrad.addColorStop(0.5, `rgba(15, 23, 42, ${0.22 * fp})`);
+                        creaseGrad.addColorStop(1, 'rgba(0,0,0,0)');
+                        ctx.fillStyle = creaseGrad;
+                        ctx.fillRect(midX - 10 * s, pb.y + 4 * s, 20 * s, pb.height - 8 * s);
+                    }
+
+                    // Camera punch-hole & top-right status cluster
+                    const camX = pb.x + pb.width - 36 * s;
+                    const camY = pb.y + 42 * s;
                     ctx.beginPath();
-                    ctx.arc(curX + 5 * s, midY, 5.5 * s, 0, Math.PI * 2);
-                    ctx.fillStyle = '#FFFFFF';
+                    ctx.arc(camX, camY, 8 * s, 0, Math.PI * 2);
+                    ctx.fillStyle = '#09090B';
                     ctx.fill();
-                    curX += 24 * s;
+                    ctx.beginPath();
+                    ctx.arc(camX - 2 * s, camY - 2 * s, 2.2 * s, 0, Math.PI * 2);
+                    ctx.fillStyle = '#3B82F6';
+                    ctx.fill();
 
-                    const menus = ['Finder', 'File', 'Edit', 'View', 'Go', 'Window', 'Help'];
-                    ctx.textBaseline = 'middle';
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.font = `600 ${10.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                    ctx.textAlign = 'center';
+                    ctx.fillText(fp < 0.5 ? '11:41' : '12:30', camX, pb.y + 22 * s);
+
+                    // Top Widgets (Weather + Map on folded cover; Weather + Photo on unfolded inner display)
+                    const wX = pb.x + (fp < 0.5 ? 24 * s : 44 * s);
+                    const wY = pb.y + 34 * s;
+                    const wSize = 122 * s;
+                    drawRoundRectPath(ctx, wX, wY, wSize, wSize, 22 * s);
+                    const wGrad = ctx.createLinearGradient(wX, wY, wX, wY + wSize);
+                    wGrad.addColorStop(0, '#0284C7');
+                    wGrad.addColorStop(1, '#1D4ED8');
+                    ctx.fillStyle = wGrad;
+                    ctx.fill();
+
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.font = `600 ${11 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
                     ctx.textAlign = 'left';
-                    for (let m = 0; m < menus.length; m++) {
-                        ctx.fillStyle = m === 0 ? '#FFFFFF' : 'rgba(255, 255, 255, 0.88)';
-                        ctx.font = `${m === 0 ? 700 : 500} ${12.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                        ctx.fillText(menus[m], curX, midY);
-                        curX += ctx.measureText(menus[m]).width + 18 * s;
-                    }
-
-                    const rightPad = window.innerWidth - 16 * s;
-                    ctx.fillStyle = '#FFFFFF';
-                    ctx.font = `500 ${12.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                    ctx.textAlign = 'right';
-                    const dateStr = 'Wed Apr 1  9:41 AM';
-                    ctx.fillText(dateStr, rightPad, midY);
-                    const dateW = ctx.measureText(dateStr).width;
-
-                    const ccX = rightPad - dateW - 22 * s;
-                    drawRoundRectPath(ctx, ccX - 7 * s, midY - 5 * s, 14 * s, 4 * s, 2 * s);
-                    ctx.strokeStyle = '#FFFFFF';
-                    ctx.lineWidth = 1.2 * s;
-                    ctx.stroke();
-                    drawRoundRectPath(ctx, ccX - 7 * s, midY + 1 * s, 14 * s, 4 * s, 2 * s);
-                    ctx.stroke();
-
-                    const wifiX = ccX - 24 * s;
-                    const wifiY = midY + 4 * s;
-                    ctx.lineWidth = 1.4 * s;
-                    for (let a = 1; a <= 3; a++) {
-                        ctx.beginPath();
-                        ctx.arc(wifiX, wifiY, a * 3 * s, -Math.PI * 0.78, -Math.PI * 0.22);
-                        ctx.stroke();
-                    }
-
-                    const battX = wifiX - 34 * s;
-                    drawRoundRectPath(ctx, battX, midY - 5.5 * s, 20 * s, 11 * s, 3 * s);
-                    ctx.fillStyle = '#FFFFFF';
+                    ctx.fillText('San Francisco', wX + 12 * s, wY + 20 * s);
+                    ctx.font = `300 ${28 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                    ctx.fillText(fp < 0.5 ? '54°' : '89°', wX + 12 * s, wY + 50 * s);
+                    ctx.beginPath();
+                    ctx.arc(wX + 20 * s, wY + 74 * s, 6 * s, 0, Math.PI * 2);
+                    ctx.fillStyle = '#FACC15';
                     ctx.fill();
-                    ctx.fillRect(battX + 21 * s, midY - 2 * s, 1.8 * s, 4 * s);
+                    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+                    ctx.font = `500 ${10 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                    ctx.fillText(fp < 0.5 ? 'Partly Cloudy' : 'Sunny', wX + 12 * s, wY + 95 * s);
+                    ctx.fillText(fp < 0.5 ? 'H:62° L:48°' : 'H:91° L:64°', wX + 12 * s, wY + 109 * s);
+
+                    // Second square widget (Map when folded, Photo card when unfolded)
+                    const w2X = wX + wSize + 16 * s;
+                    drawRoundRectPath(ctx, w2X, wY, wSize, wSize, 22 * s);
+                    ctx.fillStyle = fp < 0.5 ? '#E2E8F0' : '#475569';
+                    ctx.fill();
+                    if (fp < 0.5) {
+                        ctx.fillStyle = '#86EFAC';
+                        ctx.fillRect(w2X + 10 * s, wY + 14 * s, 44 * s, 54 * s);
+                        ctx.fillStyle = '#93C5FD';
+                        ctx.fillRect(w2X + 64 * s, wY + 10 * s, 46 * s, 96 * s);
+                        ctx.beginPath();
+                        ctx.arc(w2X + wSize * 0.62, wY + 42 * s, 14 * s, 0, Math.PI * 2);
+                        ctx.fillStyle = '#10B981';
+                        ctx.fill();
+                        ctx.fillStyle = '#0F172A';
+                        ctx.font = `700 ${9.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                        ctx.fillText('Channel St', w2X + 12 * s, wY + 96 * s);
+                        ctx.fillStyle = '#475569';
+                        ctx.font = `400 ${8.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                        ctx.fillText('San Francisco, CA', w2X + 12 * s, wY + 108 * s);
+                    } else {
+                        ctx.fillStyle = '#94A3B8';
+                        ctx.beginPath();
+                        ctx.arc(w2X + wSize * 0.5, wY + 44 * s, 18 * s, 0, Math.PI * 2);
+                        ctx.fill();
+                        ctx.beginPath();
+                        ctx.arc(w2X + wSize * 0.5, wY + 96 * s, 32 * s, Math.PI, 0);
+                        ctx.fill();
+                    }
+
+                    // Translucent vertical right-edge dock container
+                    const dockPillW = 62 * s;
+                    const dockPillH = (fp < 0.5 ? 266 : 258) * s;
+                    const dockPillX = pb.x + pb.width - (fp < 0.5 ? 75 : 83) * s;
+                    const dockPillY = pb.y + (fp < 0.5 ? 171 : 207) * s;
+                    drawRoundRectPath(ctx, dockPillX, dockPillY, dockPillW, dockPillH, 20 * s);
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+                    ctx.fill();
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+                    ctx.lineWidth = 1 * s;
+                    ctx.stroke();
+
+                    // Bottom-right Search circle button & page dots
+                    const srchX = pb.x + pb.width - 42 * s;
+                    const srchY = pb.y + pb.height - 34 * s;
+                    ctx.beginPath();
+                    ctx.arc(srchX, srchY, 14 * s, 0, Math.PI * 2);
+                    ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(srchX - 1.5 * s, srchY - 1.5 * s, 4.5 * s, 0, Math.PI * 2);
+                    ctx.strokeStyle = '#FFFFFF';
+                    ctx.lineWidth = 1.5 * s;
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.moveTo(srchX + 2 * s, srchY + 2 * s);
+                    ctx.lineTo(srchX + 5.5 * s, srchY + 5.5 * s);
+                    ctx.stroke();
+
+                    const dotsX = pb.x + pb.width * 0.45;
+                    const dotsY = pb.y + pb.height - 20 * s;
+                    for (let d = 0; d < 2; d++) {
+                        ctx.beginPath();
+                        ctx.arc(dotsX + d * 10 * s, dotsY, 2.8 * s, 0, Math.PI * 2);
+                        ctx.fillStyle = d === 0 ? '#FFFFFF' : 'rgba(255, 255, 255, 0.45)';
+                        ctx.fill();
+                    }
 
                     ctx.restore();
                     return;
                 }
-
-                const topY = pb.y + (state.isTablet ? 22 * s : 18 * s);
-                const leftX = pb.x + (state.isTablet ? 32 * s : 26 * s);
-                const rightX = pb.x + pb.width - (state.isTablet ? 32 * s : 26 * s);
-
-                ctx.save();
-                ctx.fillStyle = '#FFFFFF';
-                ctx.font = `600 ${14 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                ctx.textBaseline = 'middle';
-                ctx.textAlign = 'left';
-                ctx.fillText(state.isTablet ? '9:41 AM' : '8:39', leftX, topY);
-
-                // Battery pill (100%)
-                const battW = 34 * s;
-                const battH = 16 * s;
-                const battX = rightX - battW;
-                const battY = topY - battH / 2;
-
-                drawRoundRectPath(ctx, battX, battY, battW, battH, 5 * s);
-                ctx.fillStyle = '#FFFFFF';
-                ctx.fill();
-
-                ctx.fillStyle = '#1D4ED8';
-                ctx.font = `700 ${10 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-                ctx.textAlign = 'center';
-                ctx.fillText('100', battX + battW / 2, topY + 0.5 * s);
-
-                // Signal bars
-                const sigBaseX = battX - 18 * s;
-                const sigBaseY = topY + 5 * s;
-                ctx.fillStyle = '#FFFFFF';
-                for (let b = 0; b < 4; b++) {
-                    const barH = (4 + b * 2.2) * s;
-                    ctx.fillRect(sigBaseX + b * 3.2 * s, sigBaseY - barH, 2.2 * s, barH);
-                }
-
-                // Wi-Fi arcs
-                const wifiX = sigBaseX - 10 * s;
-                const wifiY = topY + 4 * s;
-                ctx.strokeStyle = '#FFFFFF';
-                ctx.lineWidth = 1.5 * s;
-                ctx.lineCap = 'round';
-                for (let a = 1; a <= 3; a++) {
-                    ctx.beginPath();
-                    ctx.arc(wifiX, wifiY, a * 3.2 * s, -Math.PI * 0.78, -Math.PI * 0.22);
-                    ctx.stroke();
-                }
-
-                ctx.restore();
-            }
-
-            /**
-             * Draws the home screen widgets, page dots, and floating docks for PC, Tablet, and Phone modes.
-             */
-            function drawWidgetsAndChrome(pb) {
-                const s = pb.scale;
 
                 if (state.isPC) {
                     if (state.appRects.length === 0) return;
@@ -793,12 +1048,600 @@
             }
 
             /**
-             * Draws all solid-colored, iconless, nameless squircle app icons with synchronized radial parallax.
+             * Draws the top status bar for PC, Tablet, and Phone modes.
+             */
+            function drawStatusBar(pb) {
+                const s = pb.scale;
+
+                if (state.isFold) {
+                    return;
+                }
+
+                if (state.isPC) {
+                    const barH = 30 * s;
+                    ctx.save();
+                    ctx.fillStyle = 'rgba(15, 23, 42, 0.30)';
+                    ctx.fillRect(0, 0, window.innerWidth, barH);
+
+                    const midY = barH * 0.5;
+                    let curX = 16 * s;
+
+                    ctx.beginPath();
+                    ctx.arc(curX + 5 * s, midY, 5.5 * s, 0, Math.PI * 2);
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.fill();
+                    curX += 24 * s;
+
+                    const menus = ['Finder', 'File', 'Edit', 'View', 'Go', 'Window', 'Help'];
+                    ctx.textBaseline = 'middle';
+                    ctx.textAlign = 'left';
+                    for (let m = 0; m < menus.length; m++) {
+                        ctx.fillStyle = m === 0 ? '#FFFFFF' : 'rgba(255, 255, 255, 0.88)';
+                        ctx.font = `${m === 0 ? 700 : 500} ${12.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                        ctx.fillText(menus[m], curX, midY);
+                        curX += ctx.measureText(menus[m]).width + 18 * s;
+                    }
+
+                    const rightPad = window.innerWidth - 16 * s;
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.font = `500 ${12.5 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                    ctx.textAlign = 'right';
+                    const dateStr = 'Wed Apr 1  9:41 AM';
+                    ctx.fillText(dateStr, rightPad, midY);
+                    const dateW = ctx.measureText(dateStr).width;
+
+                    const ccX = rightPad - dateW - 22 * s;
+                    drawRoundRectPath(ctx, ccX - 7 * s, midY - 5 * s, 14 * s, 4 * s, 2 * s);
+                    ctx.strokeStyle = '#FFFFFF';
+                    ctx.lineWidth = 1.2 * s;
+                    ctx.stroke();
+                    drawRoundRectPath(ctx, ccX - 7 * s, midY + 1 * s, 14 * s, 4 * s, 2 * s);
+                    ctx.stroke();
+
+                    const wifiX = ccX - 24 * s;
+                    const wifiY = midY + 4 * s;
+                    ctx.lineWidth = 1.4 * s;
+                    for (let a = 1; a <= 3; a++) {
+                        ctx.beginPath();
+                        ctx.arc(wifiX, wifiY, a * 3 * s, -Math.PI * 0.78, -Math.PI * 0.22);
+                        ctx.stroke();
+                    }
+
+                    const battX = wifiX - 34 * s;
+                    drawRoundRectPath(ctx, battX, midY - 5.5 * s, 20 * s, 11 * s, 3 * s);
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.fill();
+                    ctx.fillRect(battX + 21 * s, midY - 2 * s, 1.8 * s, 4 * s);
+
+                    ctx.restore();
+                    return;
+                }
+
+                const topY = pb.y + (state.isTablet ? 22 * s : 18 * s);
+                const leftX = pb.x + (state.isTablet ? 32 * s : 26 * s);
+                const rightX = pb.x + pb.width - (state.isTablet ? 32 * s : 26 * s);
+
+                ctx.save();
+                ctx.fillStyle = '#FFFFFF';
+                ctx.font = `600 ${14 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                ctx.textBaseline = 'middle';
+                ctx.textAlign = 'left';
+                ctx.fillText(state.isTablet ? '9:41 AM' : '8:39', leftX, topY);
+
+                // Battery pill (100%)
+                const battW = 34 * s;
+                const battH = 16 * s;
+                const battX = rightX - battW;
+                const battY = topY - battH / 2;
+
+                drawRoundRectPath(ctx, battX, battY, battW, battH, 5 * s);
+                ctx.fillStyle = '#FFFFFF';
+                ctx.fill();
+
+                ctx.fillStyle = '#1D4ED8';
+                ctx.font = `700 ${10 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.fillText('100', battX + battW / 2, topY + 0.5 * s);
+
+                // Signal bars
+                const sigBaseX = battX - 18 * s;
+                const sigBaseY = topY + 5 * s;
+                ctx.fillStyle = '#FFFFFF';
+                for (let b = 0; b < 4; b++) {
+                    const barH = (4 + b * 2.2) * s;
+                    ctx.fillRect(sigBaseX + b * 3.2 * s, sigBaseY - barH, 2.2 * s, barH);
+                }
+
+                // Wi-Fi arcs
+                const wifiX = sigBaseX - 10 * s;
+                const wifiY = topY + 4 * s;
+                ctx.strokeStyle = '#FFFFFF';
+                ctx.lineWidth = 1.5 * s;
+                ctx.lineCap = 'round';
+                for (let a = 1; a <= 3; a++) {
+                    ctx.beginPath();
+                    ctx.arc(wifiX, wifiY, a * 3.2 * s, -Math.PI * 0.78, -Math.PI * 0.22);
+                    ctx.stroke();
+                }
+
+                ctx.restore();
+            }
+
+            /**
+             * Renders detailed vector artwork inside each Phone-mode squircle icon matching the reference icon sheet.
+             */
+            function drawPhoneIconArtwork(context, def, x, y, w, h) {
+                const cx = x + w * 0.5;
+                const cy = y + h * 0.5;
+                const u = w / 62; // Normalized scale unit relative to 62px base icon
+
+                context.save();
+                switch (def.id) {
+                    case 'phone': {
+                        context.fillStyle = '#FFFFFF';
+                        context.translate(cx, cy);
+                        context.rotate(-0.22);
+                        context.beginPath();
+                        context.moveTo(-14 * u, -12 * u);
+                        context.quadraticCurveTo(-18 * u, -6 * u, -10 * u, 6 * u);
+                        context.quadraticCurveTo(2 * u, 18 * u, 10 * u, 14 * u);
+                        context.lineTo(15 * u, 9 * u);
+                        context.quadraticCurveTo(17 * u, 6 * u, 13 * u, 3 * u);
+                        context.lineTo(8 * u, 0 * u);
+                        context.quadraticCurveTo(5 * u, -1 * u, 3 * u, 2 * u);
+                        context.lineTo(1 * u, 4 * u);
+                        context.quadraticCurveTo(-4 * u, 1 * u, -6 * u, -4 * u);
+                        context.lineTo(-4 * u, -6 * u);
+                        context.quadraticCurveTo(-1 * u, -8 * u, -2 * u, -11 * u);
+                        context.lineTo(-5 * u, -16 * u);
+                        context.quadraticCurveTo(-8 * u, -19 * u, -11 * u, -16 * u);
+                        context.closePath();
+                        context.fill();
+                        break;
+                    }
+                    case 'messages': {
+                        context.fillStyle = '#FFFFFF';
+                        context.beginPath();
+                        context.ellipse(cx, cy - 1.5 * u, 18 * u, 14 * u, 0, 0, Math.PI * 2);
+                        context.fill();
+                        context.beginPath();
+                        context.moveTo(cx - 8 * u, cy + 9 * u);
+                        context.lineTo(cx - 16 * u, cy + 16 * u);
+                        context.lineTo(cx - 2 * u, cy + 11 * u);
+                        context.closePath();
+                        context.fill();
+                        break;
+                    }
+                    case 'safari': {
+                        const r = 22 * u;
+                        context.beginPath();
+                        context.arc(cx, cy, r, 0, Math.PI * 2);
+                        context.strokeStyle = 'rgba(255,255,255,0.85)';
+                        context.lineWidth = 1.6 * u;
+                        context.stroke();
+                        for (let t = 0; t < 24; t++) {
+                            const ang = (t / 24) * Math.PI * 2;
+                            const inner = t % 2 === 0 ? r - 4.2 * u : r - 2.4 * u;
+                            context.beginPath();
+                            context.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner);
+                            context.lineTo(cx + Math.cos(ang) * (r - 0.8 * u), cy + Math.sin(ang) * (r - 0.8 * u));
+                            context.strokeStyle = 'rgba(255,255,255,0.85)';
+                            context.lineWidth = 1 * u;
+                            context.stroke();
+                        }
+                        context.translate(cx, cy);
+                        context.rotate(Math.PI * 0.25);
+                        context.beginPath();
+                        context.moveTo(0, -18 * u);
+                        context.lineTo(4 * u, 0);
+                        context.lineTo(-4 * u, 0);
+                        context.closePath();
+                        context.fillStyle = '#EF4444';
+                        context.fill();
+                        context.beginPath();
+                        context.moveTo(0, 18 * u);
+                        context.lineTo(4 * u, 0);
+                        context.lineTo(-4 * u, 0);
+                        context.closePath();
+                        context.fillStyle = '#FFFFFF';
+                        context.fill();
+                        break;
+                    }
+                    case 'camera': {
+                        context.beginPath();
+                        context.arc(cx, cy, 20 * u, 0, Math.PI * 2);
+                        context.fillStyle = '#3F3F46';
+                        context.fill();
+                        context.strokeStyle = '#E4E4E7';
+                        context.lineWidth = 2 * u;
+                        context.stroke();
+                        context.beginPath();
+                        context.arc(cx, cy, 13 * u, 0, Math.PI * 2);
+                        context.fillStyle = '#09090B';
+                        context.fill();
+                        context.beginPath();
+                        context.arc(cx, cy, 7 * u, 0, Math.PI * 2);
+                        context.fillStyle = '#1E3A8A';
+                        context.fill();
+                        context.beginPath();
+                        context.arc(cx - 3 * u, cy - 3 * u, 2.5 * u, 0, Math.PI * 2);
+                        context.fillStyle = 'rgba(147, 197, 253, 0.8)';
+                        context.fill();
+                        context.beginPath();
+                        context.arc(x + w - 11 * u, y + 11 * u, 2.2 * u, 0, Math.PI * 2);
+                        context.fillStyle = '#FACC15';
+                        context.fill();
+                        break;
+                    }
+                    case 'mail': {
+                        const ew = 36 * u;
+                        const eh = 24 * u;
+                        drawRoundRectPath(context, cx - ew * 0.5, cy - eh * 0.5, ew, eh, 4 * u);
+                        context.fillStyle = '#FFFFFF';
+                        context.fill();
+                        context.strokeStyle = '#3B82F6';
+                        context.lineWidth = 1.6 * u;
+                        context.beginPath();
+                        context.moveTo(cx - ew * 0.46, cy - eh * 0.42);
+                        context.lineTo(cx, cy + 2 * u);
+                        context.lineTo(cx + ew * 0.46, cy - eh * 0.42);
+                        context.stroke();
+                        break;
+                    }
+                    case 'photos': {
+                        const petalColors = ['#F97316', '#FACC15', '#84CC16', '#10B981', '#06B6D4', '#3B82F6', '#8B5CF6', '#EC4899'];
+                        for (let p = 0; p < 8; p++) {
+                            context.save();
+                            context.translate(cx, cy);
+                            context.rotate((p * Math.PI) / 4);
+                            context.beginPath();
+                            context.ellipse(0, -11 * u, 5.2 * u, 9.5 * u, 0, 0, Math.PI * 2);
+                            context.fillStyle = petalColors[p];
+                            context.globalAlpha = 0.88;
+                            context.fill();
+                            context.restore();
+                        }
+                        break;
+                    }
+                    case 'calendar': {
+                        context.fillStyle = '#EF4444';
+                        context.font = `700 ${9 * u}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                        context.textAlign = 'center';
+                        context.textBaseline = 'middle';
+                        context.fillText('MON', cx, y + 15 * u);
+                        context.fillStyle = '#18181B';
+                        context.font = `300 ${28 * u}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                        context.fillText('12', cx, y + 38 * u);
+                        break;
+                    }
+                    case 'clock': {
+                        const r = 22 * u;
+                        context.beginPath();
+                        context.arc(cx, cy, r, 0, Math.PI * 2);
+                        context.fillStyle = '#FFFFFF';
+                        context.fill();
+                        context.fillStyle = '#18181B';
+                        for (let n = 0; n < 12; n++) {
+                            const ang = (n / 12) * Math.PI * 2;
+                            context.beginPath();
+                            context.arc(cx + Math.sin(ang) * (r - 3.5 * u), cy - Math.cos(ang) * (r - 3.5 * u), 1 * u, 0, Math.PI * 2);
+                            context.fill();
+                        }
+                        context.strokeStyle = '#18181B';
+                        context.lineWidth = 2 * u;
+                        context.lineCap = 'round';
+                        context.beginPath();
+                        context.moveTo(cx, cy);
+                        context.lineTo(cx - 8 * u, cy - 5 * u);
+                        context.moveTo(cx, cy);
+                        context.lineTo(cx + 10 * u, cy - 8 * u);
+                        context.stroke();
+                        context.strokeStyle = '#EF4444';
+                        context.lineWidth = 1.2 * u;
+                        context.beginPath();
+                        context.moveTo(cx, cy);
+                        context.lineTo(cx, cy + 15 * u);
+                        context.stroke();
+                        break;
+                    }
+                    case 'maps': {
+                        context.fillStyle = '#86EFAC';
+                        context.fillRect(x, y, w * 0.42, h);
+                        context.fillStyle = '#FDE68A';
+                        context.fillRect(x + w * 0.42, y, w * 0.58, h * 0.55);
+                        context.fillStyle = '#3B82F6';
+                        context.fillRect(x + 11 * u, y, 8 * u, h);
+                        context.fillStyle = '#FFFFFF';
+                        context.fillRect(x, y + 26 * u, w, 6 * u);
+                        context.beginPath();
+                        context.arc(x + 15 * u, y + 36 * u, 7 * u, 0, Math.PI * 2);
+                        context.fillStyle = '#2563EB';
+                        context.fill();
+                        context.beginPath();
+                        context.moveTo(x + 15 * u, y + 31 * u);
+                        context.lineTo(x + 18.5 * u, y + 40 * u);
+                        context.lineTo(x + 15 * u, y + 38 * u);
+                        context.lineTo(x + 11.5 * u, y + 40 * u);
+                        context.closePath();
+                        context.fillStyle = '#FFFFFF';
+                        context.fill();
+                        drawRoundRectPath(context, x + 31 * u, y + 35 * u, 22 * u, 14 * u, 5 * u);
+                        context.fillStyle = '#1D4ED8';
+                        context.fill();
+                        context.fillStyle = '#EF4444';
+                        context.fillRect(x + 31 * u, y + 35 * u, 22 * u, 4 * u);
+                        context.fillStyle = '#FFFFFF';
+                        context.font = `700 ${7.5 * u}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                        context.textAlign = 'center';
+                        context.textBaseline = 'middle';
+                        context.fillText('101', x + 42 * u, y + 44 * u);
+                        break;
+                    }
+                    case 'weather': {
+                        context.beginPath();
+                        context.arc(cx + 8 * u, cy - 6 * u, 9.5 * u, 0, Math.PI * 2);
+                        context.fillStyle = '#FACC15';
+                        context.fill();
+                        context.fillStyle = '#FFFFFF';
+                        context.beginPath();
+                        context.arc(cx - 7 * u, cy + 5 * u, 8.5 * u, 0, Math.PI * 2);
+                        context.arc(cx + 2 * u, cy + 2 * u, 10.5 * u, 0, Math.PI * 2);
+                        context.arc(cx + 11 * u, cy + 6 * u, 7.5 * u, 0, Math.PI * 2);
+                        context.fill();
+                        break;
+                    }
+                    case 'notes': {
+                        context.fillStyle = '#FACC15';
+                        context.fillRect(x, y, w, 15 * u);
+                        context.strokeStyle = '#CBD5E1';
+                        context.lineWidth = 1 * u;
+                        for (let l = 1; l <= 3; l++) {
+                            const ly = y + (15 + l * 11.5) * u;
+                            context.beginPath();
+                            context.moveTo(x, ly);
+                            context.lineTo(x + w, ly);
+                            context.stroke();
+                        }
+                        break;
+                    }
+                    case 'reminders': {
+                        const dots = ['#3B82F6', '#EF4444', '#F59E0B'];
+                        for (let r = 0; r < 3; r++) {
+                            const ry = y + (17 + r * 14) * u;
+                            context.beginPath();
+                            context.arc(x + 14 * u, ry, 3.8 * u, 0, Math.PI * 2);
+                            context.fillStyle = dots[r];
+                            context.fill();
+                            context.strokeStyle = '#CBD5E1';
+                            context.lineWidth = 2 * u;
+                            context.lineCap = 'round';
+                            context.beginPath();
+                            context.moveTo(x + 23 * u, ry);
+                            context.lineTo(x + w - 11 * u, ry);
+                            context.stroke();
+                        }
+                        break;
+                    }
+                    case 'wallet': {
+                        const cards = ['#38BDF8', '#FACC15', '#4ADE80', '#FB7185'];
+                        for (let c = 0; c < cards.length; c++) {
+                            drawRoundRectPath(context, x + 11 * u, y + (13 + c * 4.2) * u, w - 22 * u, 14 * u, 3 * u);
+                            context.fillStyle = cards[c];
+                            context.fill();
+                        }
+                        drawRoundRectPath(context, x + 10 * u, y + 27 * u, w - 20 * u, 22 * u, 5 * u);
+                        context.fillStyle = '#E2E8F0';
+                        context.fill();
+                        break;
+                    }
+                    case 'appstore': {
+                        context.strokeStyle = '#FFFFFF';
+                        context.lineWidth = 4.2 * u;
+                        context.lineCap = 'round';
+                        context.beginPath();
+                        context.moveTo(cx, y + 14 * u);
+                        context.lineTo(cx - 13 * u, y + 45 * u);
+                        context.moveTo(cx, y + 14 * u);
+                        context.lineTo(cx + 13 * u, y + 45 * u);
+                        context.moveTo(cx - 16 * u, y + 37 * u);
+                        context.lineTo(cx + 16 * u, y + 37 * u);
+                        context.stroke();
+                        break;
+                    }
+                    case 'settings': {
+                        context.beginPath();
+                        context.arc(cx, cy, 19 * u, 0, Math.PI * 2);
+                        context.strokeStyle = '#27272A';
+                        context.lineWidth = 5 * u;
+                        context.stroke();
+                        context.beginPath();
+                        context.arc(cx, cy, 12 * u, 0, Math.PI * 2);
+                        context.strokeStyle = '#E4E4E7';
+                        context.lineWidth = 2.5 * u;
+                        context.stroke();
+                        for (let sp = 0; sp < 6; sp++) {
+                            const ang = (sp / 6) * Math.PI * 2;
+                            context.beginPath();
+                            context.moveTo(cx, cy);
+                            context.lineTo(cx + Math.cos(ang) * 18 * u, cy + Math.sin(ang) * 18 * u);
+                            context.strokeStyle = '#27272A';
+                            context.lineWidth = 2.2 * u;
+                            context.stroke();
+                        }
+                        context.beginPath();
+                        context.arc(cx, cy, 4.5 * u, 0, Math.PI * 2);
+                        context.fillStyle = '#D4D4D8';
+                        context.fill();
+                        break;
+                    }
+                    case 'files': {
+                        context.fillStyle = '#38BDF8';
+                        context.beginPath();
+                        context.moveTo(x + 10 * u, y + 18 * u);
+                        context.lineTo(x + 24 * u, y + 18 * u);
+                        context.lineTo(x + 28 * u, y + 22 * u);
+                        context.lineTo(x + w - 10 * u, y + 22 * u);
+                        context.lineTo(x + w - 10 * u, y + 45 * u);
+                        context.lineTo(x + 10 * u, y + 45 * u);
+                        context.closePath();
+                        context.fill();
+                        drawRoundRectPath(context, x + 10 * u, y + 23 * u, w - 20 * u, 22 * u, 4 * u);
+                        context.fillStyle = '#0284C7';
+                        context.fill();
+                        break;
+                    }
+                    case 'health': {
+                        const hx = cx + 7 * u;
+                        const hy = cy - 6 * u;
+                        context.fillStyle = '#F43F5E';
+                        context.beginPath();
+                        context.moveTo(hx, hy + 11 * u);
+                        context.bezierCurveTo(hx - 14 * u, hy + 2 * u, hx - 12 * u, hy - 10 * u, hx, hy - 3 * u);
+                        context.bezierCurveTo(hx + 12 * u, hy - 10 * u, hx + 14 * u, hy + 2 * u, hx, hy + 11 * u);
+                        context.fill();
+                        break;
+                    }
+                    case 'music': {
+                        context.fillStyle = '#FFFFFF';
+                        context.fillRect(cx - 7 * u, y + 17 * u, 3.5 * u, 23 * u);
+                        context.fillRect(cx + 8 * u, y + 14 * u, 3.5 * u, 23 * u);
+                        context.beginPath();
+                        context.moveTo(cx - 7 * u, y + 17 * u);
+                        context.lineTo(cx + 11.5 * u, y + 13 * u);
+                        context.lineTo(cx + 11.5 * u, y + 18 * u);
+                        context.lineTo(cx - 7 * u, y + 22 * u);
+                        context.closePath();
+                        context.fill();
+                        context.beginPath();
+                        context.ellipse(cx - 8.5 * u, y + 41 * u, 5.5 * u, 4 * u, -0.3, 0, Math.PI * 2);
+                        context.ellipse(cx + 6.5 * u, y + 38 * u, 5.5 * u, 4 * u, -0.3, 0, Math.PI * 2);
+                        context.fill();
+                        break;
+                    }
+                    case 'voicememos': {
+                        const heights = [4, 10, 18, 8, 22, 14, 24, 12, 19, 7, 13, 5];
+                        const barW = 2.1 * u;
+                        const gap = 1.6 * u;
+                        const startX = cx - ((heights.length * (barW + gap)) * 0.5);
+                        for (let b = 0; b < heights.length; b++) {
+                            const bh = heights[b] * u;
+                            context.fillStyle = b === 6 ? '#EF4444' : '#FFFFFF';
+                            context.fillRect(startX + b * (barW + gap), cy - bh * 0.5, barW, bh);
+                        }
+                        break;
+                    }
+                    case 'calculator': {
+                        const btns = [
+                            { dx: -10, dy: -10, bg: '#71717A', sym: '+' },
+                            { dx: 10, dy: -10, bg: '#71717A', sym: '−' },
+                            { dx: -10, dy: 10, bg: '#71717A', sym: '×' },
+                            { dx: 10, dy: 10, bg: '#F97316', sym: '=' }
+                        ];
+                        for (let b = 0; b < btns.length; b++) {
+                            const btn = btns[b];
+                            drawRoundRectPath(context, cx + (btn.dx - 8) * u, cy + (btn.dy - 8) * u, 16 * u, 16 * u, 4 * u);
+                            context.fillStyle = btn.bg;
+                            context.fill();
+                            context.fillStyle = '#FFFFFF';
+                            context.font = `700 ${11 * u}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                            context.textAlign = 'center';
+                            context.textBaseline = 'middle';
+                            context.fillText(btn.sym, cx + btn.dx * u, cy + btn.dy * u + 0.5 * u);
+                        }
+                        break;
+                    }
+                    case 'contacts': {
+                        const tabColors = ['#3B82F6', '#F97316', '#22C55E', '#EF4444'];
+                        for (let t = 0; t < 4; t++) {
+                            context.fillStyle = tabColors[t];
+                            context.fillRect(x + w - 8 * u, y + (8 + t * 11.5) * u, 8 * u, 11.5 * u);
+                        }
+                        context.beginPath();
+                        context.arc(cx - 3 * u, cy, 15 * u, 0, Math.PI * 2);
+                        context.strokeStyle = 'rgba(255,255,255,0.85)';
+                        context.lineWidth = 2 * u;
+                        context.stroke();
+                        context.beginPath();
+                        context.arc(cx - 3 * u, cy - 3 * u, 5 * u, 0, Math.PI * 2);
+                        context.fillStyle = 'rgba(255,255,255,0.85)';
+                        context.fill();
+                        context.beginPath();
+                        context.arc(cx - 3 * u, cy + 10 * u, 8.5 * u, Math.PI, 0);
+                        context.fill();
+                        break;
+                    }
+                    case 'compass': {
+                        context.beginPath();
+                        context.arc(cx, cy, 20 * u, 0, Math.PI * 2);
+                        context.strokeStyle = 'rgba(255,255,255,0.4)';
+                        context.lineWidth = 1.4 * u;
+                        context.stroke();
+                        context.fillStyle = '#FFFFFF';
+                        context.font = `700 ${6.5 * u}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+                        context.textAlign = 'center';
+                        context.textBaseline = 'middle';
+                        context.fillText('N', cx, cy - 13 * u);
+                        context.fillText('S', cx, cy + 13 * u);
+                        context.fillText('W', cx - 13 * u, cy);
+                        context.fillText('E', cx + 13 * u, cy);
+                        context.beginPath();
+                        context.moveTo(cx, cy - 7 * u);
+                        context.lineTo(cx + 2 * u, cy);
+                        context.lineTo(cx, cy + 7 * u);
+                        context.lineTo(cx - 2 * u, cy);
+                        context.closePath();
+                        context.fillStyle = '#94A3B8';
+                        context.fill();
+                        break;
+                    }
+                    case 'shortcuts': {
+                        context.translate(cx, cy - 5 * u);
+                        context.rotate(Math.PI * 0.25);
+                        drawRoundRectPath(context, -9 * u, -9 * u, 18 * u, 18 * u, 4 * u);
+                        context.fillStyle = '#FB7185';
+                        context.fill();
+                        context.translate(7 * u, 7 * u);
+                        drawRoundRectPath(context, -9 * u, -9 * u, 18 * u, 18 * u, 4 * u);
+                        context.fillStyle = '#38BDF8';
+                        context.globalAlpha = 0.88;
+                        context.fill();
+                        break;
+                    }
+                    case 'home': {
+                        context.fillStyle = '#FEF3C7';
+                        context.beginPath();
+                        context.moveTo(cx, y + 14 * u);
+                        context.lineTo(cx + 18 * u, y + 29 * u);
+                        context.lineTo(cx + 14 * u, y + 29 * u);
+                        context.lineTo(cx + 14 * u, y + 46 * u);
+                        context.lineTo(cx - 14 * u, y + 46 * u);
+                        context.lineTo(cx - 14 * u, y + 29 * u);
+                        context.lineTo(cx - 18 * u, y + 29 * u);
+                        context.closePath();
+                        context.fill();
+                        context.strokeStyle = '#F59E0B';
+                        context.lineWidth = 2 * u;
+                        context.lineCap = 'round';
+                        context.beginPath();
+                        context.arc(cx, y + 40 * u, 5 * u, -Math.PI * 0.78, -Math.PI * 0.22);
+                        context.stroke();
+                        context.beginPath();
+                        context.arc(cx, y + 40 * u, 9 * u, -Math.PI * 0.78, -Math.PI * 0.22);
+                        context.stroke();
+                        break;
+                    }
+                }
+                context.restore();
+            }
+
+            /**
+             * Draws all squircle app icons (with iOS artwork + labels in Phone mode, solid colors in Tablet/PC).
              */
             function drawAppIcons() {
                 const p = Math.max(0, Math.min(1, state.animProgress));
                 const activeApp = state.activeAppIndex !== null ? state.appRects[state.activeAppIndex] : null;
                 const maxDist = (state.isPC ? 640 : state.isTablet ? 520 : 340) * state.phoneBounds.scale;
+                const s = state.phoneBounds.scale;
 
                 ctx.save();
                 for (let i = 0; i < state.appRects.length; i++) {
@@ -819,7 +1662,7 @@
                         const dist = Math.hypot(dx, dy) || 1;
                         const falloff = Math.max(0, 1 - dist / maxDist);
                         const easeP = 1 - Math.pow(1 - p, 2);
-                        const push = easeP * 12 * state.phoneBounds.scale * falloff;
+                        const push = easeP * 12 * s * falloff;
                         offsetX = (dx / dist) * push;
                         offsetY = (dy / dist) * push;
                         neighborScale = 1 - easeP * 0.04 * falloff;
@@ -835,16 +1678,44 @@
 
                     ctx.save();
                     ctx.shadowColor = 'rgba(0, 0, 0, 0.24)';
-                    ctx.shadowBlur = (10 - pressAmt * 4) * state.phoneBounds.scale;
-                    ctx.shadowOffsetY = (4 - pressAmt * 2) * state.phoneBounds.scale;
+                    ctx.shadowBlur = (10 - pressAmt * 4) * s;
+                    ctx.shadowOffsetY = (4 - pressAmt * 2) * s;
 
                     drawSquirclePath(ctx, x, y, w, h, app.radius * finalScale);
-                    ctx.fillStyle = app.color;
+                    if (app.iconDef) {
+                        const iconGrad = ctx.createLinearGradient(x, y, x, y + h);
+                        iconGrad.addColorStop(0, app.iconDef.bg[0]);
+                        iconGrad.addColorStop(1, app.iconDef.bg[1]);
+                        ctx.fillStyle = iconGrad;
+                    } else {
+                        ctx.fillStyle = app.color;
+                    }
                     ctx.fill();
 
+                    ctx.shadowColor = 'transparent';
                     ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
                     ctx.lineWidth = 1;
                     ctx.stroke();
+
+                    if (app.iconDef) {
+                        ctx.save();
+                        drawSquirclePath(ctx, x, y, w, h, app.radius * finalScale);
+                        ctx.clip();
+                        drawPhoneIconArtwork(ctx, app.iconDef, x, y, w, h);
+                        ctx.restore();
+
+                        if (app.showLabel) {
+                            ctx.fillStyle = '#FFFFFF';
+                            ctx.font = `500 ${11 * s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'top';
+                            ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+                            ctx.shadowBlur = 4 * s;
+                            ctx.shadowOffsetY = 1 * s;
+                            ctx.fillText(app.iconDef.name, cx, y + h + 6 * s);
+                        }
+                    }
+
                     ctx.restore();
                 }
                 ctx.restore();
@@ -859,6 +1730,15 @@
                 const blurAttack = p > 0 ? Math.min(1, Math.pow(p, 0.42) * 1.18) : 0;
 
                 ctx.save();
+
+                // Clip home screen blur, scaling, and dimming strictly inside the foldable screen chassis when in Foldable mode
+                if (state.isFold) {
+                    const fp = Math.max(0, Math.min(1, state.foldProgress));
+                    const leftR = (6 + 26 * fp) * pb.scale;
+                    const rightR = 34 * pb.scale;
+                    drawFoldChassisPath(ctx, pb.x, pb.y, pb.width, pb.height, leftR, rightR);
+                    ctx.clip();
+                }
 
                 if (supportsCanvasFilter && blurAttack > 0.002) {
                     const blurPx = (blurAttack * 26).toFixed(2);
@@ -882,8 +1762,19 @@
 
                 if (blurAttack > 0.001) {
                     ctx.save();
+                    if (state.isFold) {
+                        const fp = Math.max(0, Math.min(1, state.foldProgress));
+                        const leftR = (6 + 26 * fp) * pb.scale;
+                        const rightR = 34 * pb.scale;
+                        drawFoldChassisPath(ctx, pb.x, pb.y, pb.width, pb.height, leftR, rightR);
+                        ctx.clip();
+                    }
                     ctx.fillStyle = `rgba(6, 10, 24, ${blurAttack * 0.48})`;
-                    ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+                    if (state.isFold) {
+                        ctx.fillRect(pb.x, pb.y, pb.width, pb.height);
+                    } else {
+                        ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+                    }
                     ctx.restore();
                 }
             }
@@ -921,24 +1812,37 @@
                 const app = state.appRects[state.activeAppIndex];
                 if (!app) return;
 
-                const vw = window.innerWidth;
-                const vh = window.innerHeight;
+                const pb = state.phoneBounds;
+                const targetX = state.isFold ? pb.x : 0;
+                const targetY = state.isFold ? pb.y : 0;
+                const targetW = state.isFold ? pb.width : window.innerWidth;
+                const targetH = state.isFold ? pb.height : window.innerHeight;
+
                 const p = Math.max(0, Math.min(1, state.animProgress));
                 const shapeP = 1 - Math.pow(1 - p, 2.35);
 
-                const curW = app.width + (vw - app.width) * shapeP;
-                const curH = app.height + (vh - app.height) * shapeP;
-                const curX = app.x + (0 - app.x) * shapeP;
-                const curY = app.y + (0 - app.y) * shapeP;
+                const curW = app.width + (targetW - app.width) * shapeP;
+                const curH = app.height + (targetH - app.height) * shapeP;
+                const curX = app.x + (targetX - app.x) * shapeP;
+                const curY = app.y + (targetY - app.y) * shapeP;
 
                 const midCapsulePeak = Math.sin(p * Math.PI);
                 const capsuleRadius = Math.min(curW, curH) * 0.28;
-                const finalRadius = vw <= 500 ? 0 : 28;
+                const finalRadius = state.isFold ? 34 * pb.scale : (targetW <= 500 ? 0 : 28);
                 const baseRadius = app.radius * (1 - p) + finalRadius * p;
                 const curRadius = Math.max(0, baseRadius + (capsuleRadius - baseRadius) * Math.pow(midCapsulePeak, 0.85) * 0.85);
-                const liquidBulge = midCapsulePeak * 10 * state.phoneBounds.scale;
+                const liquidBulge = midCapsulePeak * 10 * pb.scale;
 
                 ctx.save();
+
+                // Constrain the entire app expansion and liquid bulge strictly inside the foldable chassis
+                if (state.isFold) {
+                    const fp = Math.max(0, Math.min(1, state.foldProgress));
+                    const leftR = (6 + 26 * fp) * pb.scale;
+                    const rightR = 34 * pb.scale;
+                    drawFoldChassisPath(ctx, pb.x, pb.y, pb.width, pb.height, leftR, rightR);
+                    ctx.clip();
+                }
 
                 if (midCapsulePeak > 0.005) {
                     ctx.shadowColor = `rgba(0, 0, 0, ${0.42 * midCapsulePeak})`;
@@ -964,16 +1868,57 @@
                 }
 
                 ctx.restore();
+
+                // Re-draw the outer metallic bezel & center crease over the open app so the frame border stays crisp
+                if (state.isFold) {
+                    const fp = Math.max(0, Math.min(1, state.foldProgress));
+                    const leftR = (6 + 26 * fp) * pb.scale;
+                    const rightR = 34 * pb.scale;
+                    ctx.save();
+                    drawFoldChassisPath(ctx, pb.x, pb.y, pb.width, pb.height, leftR, rightR);
+                    ctx.strokeStyle = 'rgba(226, 232, 240, 0.85)';
+                    ctx.lineWidth = 4 * pb.scale;
+                    ctx.stroke();
+
+                    if (fp < 0.35) {
+                        ctx.fillStyle = 'rgba(203, 213, 225, 0.9)';
+                        ctx.fillRect(pb.x - 4 * pb.scale, pb.y + 8 * pb.scale, 4 * pb.scale, pb.height - 16 * pb.scale);
+                    }
+                    ctx.restore();
+                }
             }
 
             /**
-             * Draws the circular 'O' mode selector button and its Tablet / PC / Phone dropdown options.
+             * Draws the circular 'O' mode selector button, 'F' fold/unfold toggle button, and dropdown options.
              */
             function drawModeSelector() {
                 const btn = state.oButtonRect;
+                const fBtn = state.fButtonRect;
                 const activeMode = resolveDeviceMode(window.innerWidth, window.innerHeight);
 
                 ctx.save();
+                ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
+                ctx.shadowBlur = 10;
+                ctx.shadowOffsetY = 3;
+
+                // Circular 'F' Fold / Unfold toggle button
+                ctx.beginPath();
+                ctx.arc(fBtn.x, fBtn.y, fBtn.r, 0, Math.PI * 2);
+                ctx.fillStyle = state.isFold ? 'rgba(255, 255, 255, 0.95)' : 'rgba(15, 23, 42, 0.42)';
+                ctx.fill();
+
+                ctx.shadowColor = 'transparent';
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+                ctx.lineWidth = 1.4;
+                ctx.stroke();
+
+                ctx.fillStyle = state.isFold ? '#1D4ED8' : '#FFFFFF';
+                ctx.font = `700 ${Math.round(fBtn.r * 0.95)}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('F', fBtn.x, fBtn.y + 0.5);
+
+                // Circular 'O' mode selector button
                 ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
                 ctx.shadowBlur = 10;
                 ctx.shadowOffsetY = 3;
@@ -1120,7 +2065,28 @@
                         }
                     }
 
+                    // Smoothly animate foldable hinge opening/closing when 'F' is triggered
+                    if (Math.abs(state.foldProgress - state.foldTarget) > 0.0005 || Math.abs(state.foldVelocity) > 0.001) {
+                        const foldRes = stepSpring(
+                            state.foldProgress,
+                            state.foldTarget,
+                            state.foldVelocity,
+                            step,
+                            230,
+                            28
+                        );
+                        state.foldProgress = Math.max(0, Math.min(1, foldRes.value));
+                        state.foldVelocity = foldRes.velocity;
+                    } else {
+                        state.foldProgress = state.foldTarget;
+                        state.foldVelocity = 0;
+                    }
+
                     remaining -= step;
+                }
+
+                if (state.isFold) {
+                    computeLayout();
                 }
 
                 if (state.animTarget === 0 && state.animProgress < 0) {
@@ -1136,11 +2102,15 @@
                     state.pressedAppIndex !== null ||
                     state.pressValues.some(v => v > 0.001 && v < 0.999);
 
+                const foldActive =
+                    Math.abs(state.foldProgress - state.foldTarget) > 0.0005 ||
+                    Math.abs(state.foldVelocity) > 0.001;
+
                 const isSettled =
                     Math.abs(state.animProgress - state.animTarget) < 0.0004 &&
                     Math.abs(state.animVelocity) < 0.0015;
 
-                if (isSettled && !pressActive) {
+                if (isSettled && !pressActive && !foldActive) {
                     state.animProgress = state.animTarget;
                     state.animVelocity = 0;
                     state.isAnimating = false;
@@ -1159,46 +2129,13 @@
             }
 
             /**
-             * Triggers or reverses the unified spring animation while preserving existing momentum.
-             */
-            function triggerAnimation(target, appIndex) {
-                if (appIndex !== undefined && appIndex !== null) {
-                    state.activeAppIndex = appIndex;
-                }
-                state.animTarget = target;
-
-                if (target === 1 && state.animProgress < 0.04 && Math.abs(state.animVelocity) < 0.4) {
-                    state.animVelocity = 1.9;
-                } else if (target === 0 && state.animProgress > 0.96 && Math.abs(state.animVelocity) < 0.4) {
-                    state.animVelocity = -1.7;
-                }
-
-                ensureLoopRunning();
-            }
-
-            /**
-             * Hit-tests pointer coordinates against all app icons.
-             */
-            function hitTestApps(clientX, clientY) {
-                const pad = 6 * state.phoneBounds.scale;
-                for (let i = 0; i < state.appRects.length; i++) {
-                    const app = state.appRects[i];
-                    if (
-                        clientX >= app.x - pad &&
-                        clientX <= app.x + app.width + pad &&
-                        clientY >= app.y - pad &&
-                        clientY <= app.y + app.height + pad
-                    ) {
-                        return i;
-                    }
-                }
-                return null;
-            }
-
-            /**
-             * Hit-tests pointer coordinates against the 'O' mode button and dropdown options.
+             * Hit-tests pointer coordinates against the 'F' fold button, 'O' mode button, and dropdown options.
              */
             function hitTestModeSelector(clientX, clientY) {
+                const fBtn = state.fButtonRect;
+                if (Math.hypot(clientX - fBtn.x, clientY - fBtn.y) <= fBtn.r + 6) {
+                    return 'fold_toggle';
+                }
                 const btn = state.oButtonRect;
                 const dist = Math.hypot(clientX - btn.x, clientY - btn.y);
                 if (dist <= btn.r + 6) {
@@ -1221,7 +2158,65 @@
             }
 
             /**
-             * Unified pointer interaction handlers (supports mouse and touch reliably without double-firing).
+             * Toggles Foldable mode or folds/unfolds the device smoothly when 'F' is pressed or clicked.
+             */
+            function toggleFoldAction() {
+                state.menuOpen = false;
+                state.activeAppIndex = null;
+                state.animProgress = 0;
+                state.animVelocity = 0;
+                state.animTarget = 0;
+
+                if (state.deviceMode !== 'fold') {
+                    state.deviceMode = 'fold';
+                    state.foldProgress = 0;
+                    state.foldTarget = 0;
+                    state.foldVelocity = 0;
+                    computeLayout();
+                    renderCanvas();
+                } else {
+                    state.foldTarget = state.foldTarget === 0 ? 1 : 0;
+                    ensureLoopRunning();
+                }
+            }
+
+            /**
+             * Starts or updates the spring animation target while preserving existing velocity.
+             */
+            function triggerAnimation(target, appIndex) {
+                if (appIndex !== undefined && appIndex !== null) {
+                    state.activeAppIndex = appIndex;
+                }
+                state.animTarget = target;
+
+                if (target === 1 && state.animProgress < 0.04 && Math.abs(state.animVelocity) < 0.6) {
+                    state.animVelocity = 1.65;
+                }
+
+                ensureLoopRunning();
+            }
+
+            /**
+             * Hit-tests pointer coordinates against all rendered app icons.
+             */
+            function hitTestApps(clientX, clientY) {
+                const pad = 6 * state.phoneBounds.scale;
+                for (let i = 0; i < state.appRects.length; i++) {
+                    const app = state.appRects[i];
+                    if (
+                        clientX >= app.x - pad &&
+                        clientX <= app.x + app.width + pad &&
+                        clientY >= app.y - pad &&
+                        clientY <= app.y + app.height + pad
+                    ) {
+                        return i;
+                    }
+                }
+                return null;
+            }
+
+            /**
+             * Unified pointer down handler for tactile icon press feedback.
              */
             function handlePointerDown(e) {
                 if (e.button !== undefined && e.button !== 0) return;
@@ -1230,7 +2225,7 @@
                     return;
                 }
 
-                if (!state.menuOpen && (state.activeAppIndex === null || (state.animTarget === 0 && state.animProgress < 0.35))) {
+                if (state.activeAppIndex === null || state.animTarget === 0) {
                     const hitIndex = hitTestApps(e.clientX, e.clientY);
                     if (hitIndex !== null) {
                         state.pressedAppIndex = hitIndex;
@@ -1239,12 +2234,19 @@
                 }
             }
 
+            /**
+             * Unified pointer up handler for mode selector, app launch, and app close.
+             */
             function handlePointerUp(e) {
                 if (e.button !== undefined && e.button !== 0) return;
 
                 const selectorHit = hitTestModeSelector(e.clientX, e.clientY);
                 if (selectorHit !== null) {
                     state.pressedAppIndex = null;
+                    if (selectorHit === 'fold_toggle') {
+                        toggleFoldAction();
+                        return;
+                    }
                     if (selectorHit === 'toggle') {
                         state.menuOpen = !state.menuOpen;
                     } else {
@@ -1254,6 +2256,11 @@
                         state.animProgress = 0;
                         state.animVelocity = 0;
                         state.animTarget = 0;
+                        if (selectorHit === 'fold') {
+                            state.foldProgress = 0;
+                            state.foldTarget = 0;
+                            state.foldVelocity = 0;
+                        }
                         computeLayout();
                     }
                     renderCanvas();
@@ -1271,11 +2278,13 @@
                 const wasPressed = state.pressedAppIndex;
                 state.pressedAppIndex = null;
 
+                // Close active or expanding app when tapping anywhere
                 if (state.activeAppIndex !== null && state.animTarget === 1) {
                     triggerAnimation(0);
                     return;
                 }
 
+                // Catch momentum and reopen if tapping the same app while closing
                 if (
                     state.activeAppIndex !== null &&
                     state.animTarget === 0 &&
@@ -1285,17 +2294,21 @@
                     return;
                 }
 
+                // Launch tapped app from its exact home screen position
                 if (hitIndex !== null && (wasPressed === null || wasPressed === hitIndex)) {
                     if (state.activeAppIndex !== hitIndex) {
                         state.animProgress = 0;
                         state.animVelocity = 0;
                     }
                     triggerAnimation(1, hitIndex);
-                } else if (state.pressValues.some(v => v > 0.001)) {
+                } else if (state.pressValues.some(v => v > 0)) {
                     ensureLoopRunning();
                 }
             }
 
+            /**
+             * Cancels any active icon press when pointer is interrupted.
+             */
             function handlePointerCancel() {
                 if (state.pressedAppIndex !== null) {
                     state.pressedAppIndex = null;
@@ -1319,6 +2332,8 @@
                 if (e.key === 'o' || e.key === 'O') {
                     state.menuOpen = !state.menuOpen;
                     renderCanvas();
+                } else if (e.key === 'f' || e.key === 'F') {
+                    toggleFoldAction();
                 }
             });
             canvas.addEventListener('pointerdown', handlePointerDown);
